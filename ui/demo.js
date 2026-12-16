@@ -124,7 +124,7 @@
 
   function row(list, key, value) { if (value === undefined || value === null || value === "") return; list.appendChild(el("dt", key)); list.appendChild(el("dd", String(value))); }
 
-  function badge(kind, text) { var b = $("state-badge"); b.className = "state " + kind; b.textContent = text; }
+  function badge(kind, text) { var b = $("state-badge"); b.className = "state " + kind; b.textContent = text; $("lane").dataset.at = kind; }
   function showState(done) {
     if (done.state === "escalated") badge("human", "With a human · ticket " + (done.ticket || ""));
     else if (done.state === "offered_human") badge("offered", "Bot offered a human · reply “yes” to hand off");
