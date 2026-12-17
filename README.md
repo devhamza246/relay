@@ -241,3 +241,9 @@ The confidence thresholds were picked on a separate development set, [`calibrati
 - Not done: load testing, accessibility audit, backups.
 
 MIT licensed.
+
+---
+
+More on how Relay was designed and what it does: [Relay project write-up on hamzacodes.dev](https://hamzacodes.dev/projects/relay).
+
+Built by Hamza Hameed, Python backend & AI engineer in Lahore - [hamzacodes.dev](https://hamzacodes.dev)
