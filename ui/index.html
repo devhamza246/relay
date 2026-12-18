@@ -15,7 +15,7 @@
     <p class="notice">Demo. Fernwick Goods, its help center, customers and orders are fictional; the order API is a mock. Conversations are deleted after <span id="retention">24</span> hours. Do not enter real personal data.</p>
     <div id="lane" class="lane" data-at="bot">
       <ol class="stops" aria-hidden="true"><li>Bot answers</li><li>Offers a person</li><li>Human has it</li></ol>
-      <div class="rail" aria-hidden="true"><i class="node n0"></i><i class="node n1"></i><i class="node n2"></i><span class="baton"></span></div>
+      <div class="rail" aria-hidden="true"><i class="node n0"></i><i class="node n1"></i><i class="node n2"></i><span class="fill"></span><span class="carrier"><span class="baton"></span></span></div>
       <p id="state-badge" class="state bot" role="status">The bot is handling this conversation</p>
     </div>
   </header>
@@ -65,7 +65,7 @@
           <input id="slack-url" type="password" autocomplete="off" spellcheck="false" placeholder="https://hooks.slack.com/services/..." aria-label="Your Slack incoming webhook URL">
           <button type="button" id="slack-send">Send test</button>
         </div>
-        <p id="slack-state" class="muted" role="status"></p>
+        <p id="slack-state" class="muted" role="status" data-status="idle"></p>
         <p class="muted">Paste a Slack incoming webhook to see a fictional handoff arrive in your own workspace. Only <code>hooks.slack.com</code> addresses are accepted. The address is used for this one request, is never stored or logged, and the message contains only made-up demo content, nothing you typed. Use a throwaway channel, and revoke the webhook afterwards if you like. Limited to a few tests a day.</p>
       </details>
     </section>

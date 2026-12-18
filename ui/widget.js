@@ -47,8 +47,19 @@
     ".pending{display:block;margin-top:2px}.slow{display:block;margin-top:6px;font-size:13px;color:#8a5a00}" +
     ".bot.error{border-color:#b82a15;background:#fdf1ef}" +
     ".retry{display:block;margin-top:9px;background:#0d1624;color:#f6f7f3;border:0;border-radius:3px;padding:7px 14px;min-height:36px;font-size:14px;font-weight:600;cursor:pointer}" +
+    ".panel.open{transform-origin:100% 100%;animation:panel-in .28s cubic-bezier(.22,1,.36,1)}" +
+    ".launch{animation:launch-in .32s cubic-bezier(.22,1,.36,1);transition:transform .08s,box-shadow .08s,background .15s,color .15s}" +
+    ".launch:active{transform:translate(4px,4px);box-shadow:0 0 0 #0d1624}" +
+    "form button:active:not(:disabled){transform:translateY(1px)}" +
+    ".msg{animation:msg-in .3s cubic-bezier(.22,1,.36,1) backwards}.me{transform-origin:100% 100%}.bot{transform-origin:0 100%}" +
+    ".cite{animation:pop .4s cubic-bezier(.22,1,.36,1) backwards}.sources,.excerpt,.nohelp,.tag{animation:fade-up .35s cubic-bezier(.22,1,.36,1) .1s backwards}" +
+    ".tag.warn{animation:stamp .5s cubic-bezier(.22,1.3,.36,1) .15s backwards}.bot.error{animation:shake .38s cubic-bezier(.22,1,.36,1)}" +
+    "@keyframes panel-in{from{opacity:0;transform:translateY(14px) scale(.97)}}@keyframes launch-in{from{opacity:0;transform:translateY(10px)}}" +
+    "@keyframes msg-in{from{opacity:0;transform:translateY(8px)}}@keyframes fade-up{from{opacity:0;transform:translateY(5px)}}" +
+    "@keyframes pop{0%{opacity:0;transform:scale(.5)}60%{opacity:1;transform:scale(1.2)}100%{transform:none}}" +
+    "@keyframes stamp{from{opacity:0;transform:scale(1.35)}}@keyframes shake{20%{transform:translateX(-5px)}45%{transform:translateX(4px)}70%{transform:translateX(-2px)}100%{transform:none}}" +
     "@keyframes turn{to{transform:rotate(360deg)}}@keyframes bob{0%,80%,100%{opacity:.35;transform:none}40%{opacity:1;transform:translateY(-3px)}}" +
-    "@media (prefers-reduced-motion:reduce){.spin,.typing i{animation:none}}" +
+    "@media (prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important}}" +
     "</style>" +
     '<button class="launch" type="button">Chat with support</button>' +
     '<section class="panel" role="dialog" aria-label="Support chat">' +
