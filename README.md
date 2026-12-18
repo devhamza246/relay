@@ -11,8 +11,9 @@ safety report, request for a person, or two failed answers hands the conversatio
 message with a summary, suspected intent and transcript is built.
 
 Everything about the business is **fictional**: the store (Fernwick Goods), its 73 help articles, customers and orders. The
-order API is a **mock**. **No Slack message has been delivered**: no webhook was available, so the live demo runs the handoff
-as a dry run and shows the exact Block Kit payload. The webhook client is tested against a mocked HTTP transport only.
+order API is a **mock**. **Slack delivery is verified**: on 2026-12-18 a handoff from the live demo (ticket FWT-1063) was
+accepted by a real Slack incoming webhook and appeared in a private `#relay` channel. The demo posts the same fictional
+handoffs there and shows the exact Block Kit payload. The webhook client is otherwise tested against a mocked HTTP transport.
 
 ## How it works
 
