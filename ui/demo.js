@@ -77,22 +77,23 @@
   $("forget-key").onclick = function () { $("own-key").value = ""; keyChanged(); };
 
   var slackBusy = false;
+  function slackState(status, text) { var s = $("slack-state"); s.dataset.status = status; s.textContent = text; }
   function slackSend() {
-    var url = $("slack-url").value.trim(), state = $("slack-state");
+    var url = $("slack-url").value.trim();
     if (slackBusy) return;
     if (url.indexOf("https://hooks.slack.com/services/") !== 0) {
-      state.textContent = "That does not look like a Slack webhook (it starts with https://hooks.slack.com/services/). Nothing was sent.";
+      slackState("error", "That does not look like a Slack webhook (it starts with https://hooks.slack.com/services/). Nothing was sent.");
       return;
     }
-    slackBusy = true; $("slack-send").disabled = true; state.textContent = "Sending the test message…";
+    slackBusy = true; $("slack-send").disabled = true; $("slack-send").classList.add("loading"); slackState("sending", "Sending the test message…");
     fetch("api/slack-test", { method: "POST", headers: { "X-Slack-Webhook": url } }).then(function (r) {
       return r.json().catch(function () { return {}; }).then(function (data) { return { ok: r.ok, code: r.status, data: data }; });
     }).then(function (res) {
-      if (res.ok && res.data.status === "sent") state.textContent = "Sent. " + res.data.detail;
-      else if (res.ok) state.textContent = "Not delivered: " + res.data.detail;
-      else state.textContent = (typeof res.data.detail === "string" ? res.data.detail : "The test could not be sent (HTTP " + res.code + ").");
-    }).catch(function () { state.textContent = "The demo server could not be reached. Nothing was sent."; })
-      .finally(function () { slackBusy = false; $("slack-send").disabled = false; });
+      if (res.ok && res.data.status === "sent") slackState("sent", "Sent. " + res.data.detail);
+      else if (res.ok) slackState("error", "Not delivered: " + res.data.detail);
+      else slackState("error", typeof res.data.detail === "string" ? res.data.detail : "The test could not be sent (HTTP " + res.code + ").");
+    }).catch(function () { slackState("error", "The demo server could not be reached. Nothing was sent."); })
+      .finally(function () { slackBusy = false; $("slack-send").disabled = false; $("slack-send").classList.remove("loading"); });
   }
   $("slack-send").onclick = slackSend;
   $("slack-url").value = "";
@@ -114,7 +115,7 @@
     var names = { recorded: "Recorded model answers", rules: "Rule-based (type anything)", live: "Recorded first, then live" };
     status.engines.forEach(function (e) { $("engine").appendChild(option(e, names[e] || e)); });
     status.suggestions.forEach(function (s) {
-      var b = el("button", s.label); b.type = "button"; b.title = s.turns.join(" / ");
+      var b = el("button", s.label); b.type = "button"; b.style.setProperty("--i", $("chips").children.length); b.title = s.turns.join(" / ");
       b.onclick = function () {
         if (RelayWidget.busy()) return;
         configure(); b.classList.add("loading"); b.setAttribute("aria-busy", "true"); RelayWidget.open(); sequence(s.turns);
@@ -143,7 +144,11 @@
     });
   }
 
-  function row(list, key, value) { if (value === undefined || value === null || value === "") return; list.appendChild(el("dt", key)); list.appendChild(el("dd", String(value))); }
+  function row(list, key, value) {
+    if (value === undefined || value === null || value === "") return;
+    var i = Math.min(list.children.length / 2, 8), dt = el("dt", key), dd = el("dd", String(value));  // capped stagger index
+    dt.style.setProperty("--i", i); dd.style.setProperty("--i", i); list.appendChild(dt); list.appendChild(dd);
+  }
 
   function badge(kind, text) { var b = $("state-badge"); b.className = "state " + kind; b.textContent = text; $("lane").dataset.at = kind; }
   function showState(done) {

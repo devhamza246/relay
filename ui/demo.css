@@ -4,6 +4,7 @@
 :root{
   --ground:#d6dad4;--paper:#f6f7f3;--ink:#0d1624;--steel:#4f5a68;--rule:#b4bbb3;--signal:#ffc400;--alert:#b82a15;
   --on-signal:#0d1624;--wash:#e9ece6;
+  --ease:cubic-bezier(.22,1,.36,1);--move:cubic-bezier(.65,0,.2,1);
   --sans:"Archivo",system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;
 }
 @media (prefers-color-scheme:dark){:root{
@@ -17,7 +18,7 @@ a{color:inherit;text-underline-offset:3px;text-decoration-thickness:2px}
 a:hover{background:var(--signal);color:var(--on-signal)}
 
 /* masthead */
-.top{padding-top:26px}
+.top{padding-top:26px;overflow-x:clip}  /* the invisible carrier is translated past the rail; clip it here, inside the page padding */
 .title-row{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap}
 h1{margin:0;display:flex;align-items:center;gap:12px;font-size:34px;font-weight:900;font-stretch:70%;letter-spacing:0;line-height:1}
 .logo{border-radius:9px;flex:none;box-shadow:0 0 0 1px var(--rule)}
@@ -30,13 +31,21 @@ h1{margin:0;display:flex;align-items:center;gap:12px;font-size:34px;font-weight:
 .stops{display:grid;grid-template-columns:1fr 1fr 1fr;margin:0;padding:0;list-style:none;font-size:15px;font-weight:700;font-stretch:80%}
 .stops li:nth-child(2){text-align:center}.stops li:nth-child(3){text-align:right}
 .rail{--b:52px;position:relative;height:26px;margin-top:10px}
-.rail::before,.rail::after{content:"";position:absolute;left:0;top:11px;height:4px;border-radius:2px}
-.rail::before{right:0;background:var(--rule)}
-.rail::after{width:calc(var(--p)*(100% - var(--b)) + var(--b)/2);background:var(--ink);transition:width .7s cubic-bezier(.65,0,.2,1)}
-.node{position:absolute;top:6px;width:14px;height:14px;border-radius:50%;background:var(--ground);border:3px solid var(--ink);z-index:1}
+.rail::before{content:"";position:absolute;left:0;right:0;top:11px;height:4px;border-radius:2px;background:var(--rule)}
+/* fill and carrier span the travel distance (rail minus baton), so a percentage translate/scale lands exactly on the stops */
+.fill{position:absolute;left:0;top:11px;width:calc(100% - var(--b));height:4px;border-radius:2px;background:var(--ink);transform-origin:left;transform:scaleX(var(--p));transition:transform .8s var(--move)}
+.carrier{position:absolute;z-index:2;left:0;top:3px;width:calc(100% - var(--b));height:20px;transform:translateX(calc(var(--p)*100%));transition:transform .8s var(--move)}
+.node{position:absolute;top:6px;width:14px;height:14px;border-radius:50%;background:var(--ground);border:3px solid var(--ink);z-index:1;transition:background .25s,transform .25s var(--ease)}
 .n0{left:0}.n1{left:calc(50% - 7px)}.n2{right:0}
-.baton{position:absolute;z-index:2;top:3px;left:calc(var(--p)*(100% - var(--b)));width:var(--b);height:20px;border-radius:10px;background:var(--signal);border:3px solid var(--ink);transition:left .7s cubic-bezier(.65,0,.2,1)}
+.lane[data-at=offered] .n1,.lane[data-at=human] .n1{background:var(--signal);transform:scale(1.25);transition-delay:.3s}
+.lane[data-at=human] .n2{background:var(--signal);transform:scale(1.25);transition-delay:.62s}
+.baton{position:absolute;left:0;top:0;width:var(--b);height:20px;border-radius:10px;background:var(--signal);border:3px solid var(--ink)}
+.baton::after{content:"";position:absolute;inset:-6px;border:3px solid var(--signal);border-radius:14px;opacity:0;pointer-events:none}
+.lane[data-at=offered] .baton::after{animation:ring-offered .9s .6s var(--ease)}
+.lane[data-at=human] .baton::after{animation:ring-human .9s .7s var(--ease)}
 .state{margin:14px 0 0;font-size:19px;font-weight:700;font-stretch:85%;line-height:1.25}
+.state{animation:swap-bot .35s var(--ease) .15s backwards}
+.lane[data-at=offered] .state{animation-name:swap-offered}.lane[data-at=human] .state{animation-name:swap-human}
 .state.human{color:var(--ink)}
 .state.human::before,.state.offered::before{content:"";display:inline-block;width:10px;height:10px;margin-right:9px;border-radius:50%;background:var(--signal);outline:2px solid var(--ink);vertical-align:0}
 
@@ -63,6 +72,7 @@ label{font-size:13px;font-weight:600;color:var(--steel);display:flex;flex-direct
 select,.key-row input{font:inherit;font-size:15px;color:var(--ink);padding:9px 10px;border-radius:3px;border:2px solid var(--ink);background:var(--paper);max-width:100%;min-height:44px}
 .chips{display:flex;flex-wrap:wrap;gap:8px;margin-top:14px}
 .chips button{font:inherit;font-size:15px;font-weight:700;font-stretch:90%;border:2px solid var(--ink);color:var(--ink);background:var(--paper);border-radius:3px;padding:9px 14px;min-height:44px;cursor:pointer;box-shadow:3px 3px 0 var(--ink);transition:transform .08s,box-shadow .08s,background .08s}
+.chips button{animation:rise .4s var(--ease) backwards;animation-delay:calc(var(--i,0)*45ms)}
 .chips button:hover:not(:disabled){background:var(--signal);color:var(--on-signal)}
 .chips button:active:not(:disabled){transform:translate(3px,3px);box-shadow:0 0 0 var(--ink)}
 .muted{color:var(--steel);font-size:13.5px;line-height:1.5}
@@ -107,10 +117,22 @@ footer{padding-top:8px;padding-bottom:120px;font-size:14px;color:var(--steel)}
 [hidden]{display:none!important}
 button:disabled,select:disabled{opacity:.5;cursor:default}
 .wait{display:flex;align-items:center;gap:10px;margin:0}
-.spin,.chips button.loading::after{display:inline-block;width:14px;height:14px;border:3px solid var(--ink);border-right-color:transparent;border-radius:50%;animation:turn .8s linear infinite;flex:none}
-.chips button.loading::after{content:"";margin-left:8px;vertical-align:-2px}
-.problem{margin:0 0 12px;border:2px solid var(--alert);padding:9px 12px;color:var(--ink);background:var(--paper)}
+.spin,.chips button.loading::after,#slack-send.loading::after,#slack-state[data-status=sending]::before{display:inline-block;width:14px;height:14px;border:3px solid var(--ink);border-right-color:transparent;border-radius:50%;animation:turn .8s linear infinite;flex:none}
+.chips button.loading::after,#slack-send.loading::after{content:"";margin-left:8px;vertical-align:-2px}
+#slack-state[data-status=sending]::before{content:"";margin-right:8px;vertical-align:-2px}
+.problem{animation:shake .38s var(--ease);margin:0 0 12px;border:2px solid var(--alert);padding:9px 12px;color:var(--ink);background:var(--paper)}
 .skeleton{display:inline-block;width:112px;height:44px;border-radius:3px;background:var(--rule);animation:pulse 1.2s ease-in-out infinite}
+
+/* arrival motion for results: rows, ticket and Slack message arrive in order */
+#decision dl>*,#handoff>*{animation:rise .42s var(--ease) backwards;animation-delay:calc(var(--i,0)*45ms)}
+#handoff>*{animation-delay:calc(var(--i,0)*80ms)}
+#slack-state{border-left:4px solid transparent;padding-left:10px}
+#slack-state[data-status=sent],#slack-state[data-status=error]{color:var(--ink);animation:rise .3s var(--ease)}
+#slack-state[data-status=sent]::before{content:"\2713";display:inline-grid;place-items:center;width:20px;height:20px;margin-right:8px;border-radius:50%;background:var(--signal);border:2px solid var(--ink);font-size:12px;font-weight:900;line-height:1;vertical-align:1px;animation:pop .45s var(--ease)}
+#slack-state[data-status=error]{border-left-color:var(--alert);animation:shake .38s var(--ease)}
+.key-row button,.tour-button,.retry{transition:transform .08s,box-shadow .08s,background .15s,color .15s}
+.tour-button:active,.retry:active{transform:translate(3px,3px);box-shadow:0 0 0 var(--ink)}
+.key-row button:active:not(:disabled){transform:translateY(1px)}
 
 /* tour */
 .tour-root{position:fixed;inset:0;z-index:2147483600}
@@ -128,7 +150,15 @@ button:focus-visible,summary:focus-visible,select:focus-visible,input:focus-visi
 body.touring{padding-bottom:60vh}
 @keyframes turn{to{transform:rotate(360deg)}}
 @keyframes pulse{50%{opacity:.45}}
-@media (prefers-reduced-motion:reduce){.spin,.chips button.loading::after,.skeleton{animation:none}.tour-spot,.baton,.rail::after,.chips button{transition:none}}
+@keyframes rise{from{opacity:0;transform:translateY(10px)}}
+@keyframes pop{0%{opacity:0;transform:scale(.4)}60%{opacity:1;transform:scale(1.18)}100%{transform:none}}
+@keyframes shake{20%{transform:translateX(-6px)}45%{transform:translateX(5px)}70%{transform:translateX(-3px)}100%{transform:none}}
+@keyframes swap-bot{from{opacity:0;transform:translateY(6px)}}
+@keyframes swap-offered{from{opacity:0;transform:translateY(6px)}}
+@keyframes swap-human{from{opacity:0;transform:translateY(6px)}}
+@keyframes ring-offered{0%{opacity:.9;transform:scale(.85)}100%{opacity:0;transform:scale(1.35)}}
+@keyframes ring-human{0%{opacity:.9;transform:scale(.85)}100%{opacity:0;transform:scale(1.35)}}
+@media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important;scroll-behavior:auto!important}}
 
 @media (max-width:980px){
   main{grid-template-columns:minmax(0,1fr)}

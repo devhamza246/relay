@@ -56,6 +56,7 @@ class Stub(SimpleHTTPRequestHandler):
     def do_POST(self):
         self.rfile.read(int(self.headers.get("Content-Length", 0)))
         if self.path == "/api/slack-test":
+            time.sleep(self.behaviour.get("slack_delay", 0))
             Stub.slack_header = self.headers.get("X-Slack-Webhook")
             code, body = self.behaviour.get("slack_reply", (200, {"status": "sent", "detail": "Slack accepted the test message. Check your channel."}))
             return self._json(code, body)
@@ -326,3 +327,78 @@ def test_failed_helpdesk_sync_is_shown_but_the_handoff_stands(open_page):
     page = open_page(session=failed)
     page.locator("#chips button", has_text="Billing dispute").click()
     expect(page.locator("#handoff .zd .problem")).to_contain_text("Zendesk returned 401")
+
+
+# -- motion ---------------------------------------------------------------------------------------------------------
+def _running_motion(page) -> list:
+    """Finite animations and transitions still playing (spinners and loops are excluded)."""
+    return page.evaluate("""() => document.getAnimations().filter(a => a.playState === 'running'
+        && a.effect.getComputedTiming().iterations !== Infinity && a.effect.getComputedTiming().duration > 1)
+        .map(a => a.animationName || a.transitionProperty)""")
+
+
+def _lane_geometry(page) -> dict:
+    return page.evaluate("""() => { const r = document.querySelector('.rail').getBoundingClientRect(),
+        b = document.querySelector('.baton').getBoundingClientRect(); return {rail_l: r.left, rail_r: r.right, l: b.left, r: b.right}; }""")
+
+
+def test_baton_rides_from_the_bot_end_to_the_human_end_of_the_rail(open_page):
+    page = open_page()
+    at_start = _lane_geometry(page)
+    assert abs(at_start["l"] - at_start["rail_l"]) < 2
+    page.locator("#chips button", has_text="Billing dispute").click()
+    expect(page.locator("#lane")).to_have_attribute("data-at", "human")
+    page.wait_for_function("document.getAnimations().filter(a => a.transitionProperty === 'transform' && a.playState === 'running').length === 0")
+    at_end = _lane_geometry(page)
+    assert abs(at_end["r"] - at_end["rail_r"]) < 2
+
+
+def test_chat_panel_and_messages_ease_in(open_page):
+    page = open_page()
+    page.locator("#chips button", has_text="Billing dispute").click()
+    expect(page.locator("#lane")).to_have_attribute("data-at", "human")
+    names = page.evaluate("""() => { const p = RelayWidget.element('panel'); return [p, ...p.querySelectorAll('.msg')]
+        .map(n => getComputedStyle(n).animationName); }""")
+    assert all(n != "none" for n in names), names
+
+
+def test_reduced_motion_removes_every_finite_animation(open_page):
+    page = open_page()
+    page.emulate_media(reduced_motion="reduce")
+    page.locator("#chips button", has_text="Billing dispute").click()
+    expect(page.locator("#lane")).to_have_attribute("data-at", "human")
+    page.wait_for_timeout(300)
+    assert _running_motion(page) == []
+    assert page.evaluate("getComputedStyle(document.querySelector('.baton')).transitionDuration") == "0s"
+    assert page.evaluate("getComputedStyle(RelayWidget.element('panel').querySelector('.msg')).animationName") == "none"
+
+
+def test_motion_never_causes_sideways_scroll_on_a_phone(open_page):
+    page = open_page(width=375, height=760, session=HELPDESK_SESSION)
+    page.locator("#chips button", has_text="Billing dispute").click()
+    expect(page.locator("#lane")).to_have_attribute("data-at", "human")
+    for _ in range(6):
+        assert page.evaluate("document.documentElement.scrollWidth") <= 375
+        page.wait_for_timeout(150)
+
+
+def test_slack_test_shows_sending_then_a_success_state(open_page):
+    page = open_page(slack_delay=0.6)
+    page.get_by_text("Send a test to your own Slack").click()
+    page.get_by_label("Your Slack incoming webhook URL").fill(GOOD_HOOK)
+    page.get_by_role("button", name="Send test").click()
+    expect(page.locator("#slack-state")).to_have_attribute("data-status", "sending")
+    expect(page.get_by_role("button", name="Send test")).to_be_disabled()
+    expect(page.locator("#slack-state")).to_have_attribute("data-status", "sent")
+    expect(page.locator("#slack-state")).to_contain_text("Sent. Slack accepted")
+
+
+def test_slack_test_failures_are_marked_as_errors(open_page):
+    page = open_page(slack_reply=(429, {"detail": "Test limit reached (5 per day). Try again tomorrow."}))
+    page.get_by_text("Send a test to your own Slack").click()
+    page.get_by_label("Your Slack incoming webhook URL").fill(GOOD_HOOK)
+    page.get_by_role("button", name="Send test").click()
+    expect(page.locator("#slack-state")).to_have_attribute("data-status", "error")
+    page.get_by_label("Your Slack incoming webhook URL").fill("http://169.254.169.254/")
+    page.get_by_role("button", name="Send test").click()
+    expect(page.locator("#slack-state")).to_have_attribute("data-status", "error")
