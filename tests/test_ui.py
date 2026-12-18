@@ -50,7 +50,7 @@ class Stub(SimpleHTTPRequestHandler):
                 return self._json(503, {"detail": "down"})
             return self._json(200, STATUS)
         if self.path.startswith("/api/sessions/"):
-            return self._json(200, {"tickets": [], "handoffs": []})
+            return self._json(200, self.behaviour.get("session", {"tickets": [], "handoffs": []}))
         return super().do_GET()
 
     def do_POST(self):
@@ -299,3 +299,30 @@ def test_slack_test_shows_server_errors(open_page):
     page.get_by_role("button", name="Send test").click()
     expect(page.locator("#slack-state")).to_contain_text("Test limit reached")
     expect(page.get_by_role("button", name="Send test")).to_be_enabled()
+
+
+HELPDESK_SESSION = {"tickets": [{"code": "FWT-1001", "kind": "handoff", "priority": "high", "status": "open"}], "handoffs": [],
+                    "helpdesk": [{"id": "FWT-1001", "external_id": "FWT-1001", "subject": "billing_dispute: charged twice", "status": "open",
+                                  "priority": "high", "tags": ["relay", "billing_dispute"], "system": "demo", "url": "",
+                                  "requester": {"name": "Maya Chen", "email": "maya.chen@example.com"}, "created_at": "now",
+                                  "comments": [{"public": False, "body": "Customer: I was charged twice"}],
+                                  "sync": {"status": "created", "detail": ""}}]}
+
+
+def test_handoff_shows_a_helpdesk_ticket_card(open_page):
+    page = open_page(session=HELPDESK_SESSION)
+    page.locator("#chips button", has_text="Billing dispute").click()
+    card = page.locator("#handoff .zd")
+    expect(card).to_contain_text("#FWT-1001")
+    expect(card).to_contain_text("Demo helpdesk")
+    expect(card).to_contain_text("billing_dispute")
+    expect(card).to_contain_text("Maya Chen")
+    expect(card).to_contain_text("Customer: I was charged twice")
+
+
+def test_failed_helpdesk_sync_is_shown_but_the_handoff_stands(open_page):
+    failed = json.loads(json.dumps(HELPDESK_SESSION))
+    failed["helpdesk"][0]["sync"] = {"status": "failed", "detail": "Zendesk returned 401"}
+    page = open_page(session=failed)
+    page.locator("#chips button", has_text="Billing dispute").click()
+    expect(page.locator("#handoff .zd .problem")).to_contain_text("Zendesk returned 401")

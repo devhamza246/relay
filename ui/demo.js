@@ -191,6 +191,25 @@
     return box;
   }
 
+  function ticketCard(t) {
+    var box = el("article", undefined, "zd"), head = el("div", undefined, "zd-head");
+    head.appendChild(el("strong", "#" + t.id));
+    head.appendChild(el("span", t.status, "zd-pill " + t.status));
+    head.appendChild(el("span", t.priority, "zd-pill p-" + t.priority));
+    head.appendChild(el("span", t.system === "zendesk" ? "Zendesk" : "Demo helpdesk", "muted"));
+    box.appendChild(head);
+    box.appendChild(el("h3", t.subject));
+    box.appendChild(el("p", "Requester: " + t.requester.name + " <" + t.requester.email + ">", "muted"));
+    var tags = el("p", undefined, "zd-tags");
+    t.tags.forEach(function (x) { tags.appendChild(el("span", x, "zd-tag")); });
+    box.appendChild(tags);
+    box.appendChild(el("pre", t.comments[0].body, "zd-comment"));
+    if (t.sync.status !== "created") box.appendChild(el("p", "Helpdesk sync failed: " + t.sync.detail + " The handoff still went through.", "problem"));
+    else if (t.url) { var a = el("a", "Open in Zendesk"); a.href = t.url; a.rel = "noopener noreferrer"; a.target = "_blank"; box.appendChild(a); }
+    var details = el("details"); details.appendChild(el("summary", "Ticket JSON")); details.appendChild(el("pre", JSON.stringify(t, null, 2))); box.appendChild(details);
+    return box;
+  }
+
   var view = 0;  // bumped on every new chat or message, so a late response cannot overwrite a newer view
   function showHandoff(session) {
     var mine = ++view, box = $("handoff"), stop = waiting(box, "Loading the ticket…");
@@ -199,7 +218,8 @@
       if (mine !== view) return;
       box.textContent = ""; box.classList.remove("muted");
       if (!data.tickets.length) { box.className = "muted"; box.textContent = "No ticket in this conversation yet."; return; }
-      data.tickets.forEach(function (t) { box.appendChild(el("p", t.code + " · " + t.kind + " · priority " + t.priority + " · " + t.status)); });
+      if (data.helpdesk && data.helpdesk.length) data.helpdesk.forEach(function (t) { box.appendChild(ticketCard(t)); });
+      else data.tickets.forEach(function (t) { box.appendChild(el("p", t.code + " · " + t.kind + " · priority " + t.priority + " · " + t.status)); });
       data.handoffs.forEach(function (h) {
         var sent = h.delivery === "sent";
         box.appendChild(el("div", sent ? "Delivered to Slack" : "Slack " + h.delivery.replace("_", " ") + ": " + h.delivery_detail, "badge" + (sent ? " sent" : "")));

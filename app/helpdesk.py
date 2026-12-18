@@ -93,3 +93,17 @@ def build_helpdesk(settings) -> DemoHelpdesk | ZendeskHelpdesk:
     if settings.zendesk_subdomain and settings.zendesk_email and settings.zendesk_api_token:
         return ZendeskHelpdesk(settings.zendesk_subdomain, settings.zendesk_email, settings.zendesk_api_token)
     return DemoHelpdesk()
+
+
+def display_name(email: str) -> str:
+    return " ".join(part.capitalize() for part in re.split(r"[._-]+", email.split("@")[0]) if part)
+
+
+def ticket_view(row: dict, customer: str, reason: str, result: dict | None) -> dict:
+    """What the demo shows for a ticket: a Zendesk-style record. `row` is a tickets row, `result` the stored adapter result."""
+    result = result or {}
+    return {"id": result.get("id") or row["code"], "external_id": row["code"], "subject": row["subject"], "status": "open" if row["kind"] == "handoff" else "new",
+            "priority": priority_for(reason, row["priority"]), "tags": ["relay", reason or row["kind"]],
+            "requester": {"name": display_name(customer), "email": customer}, "created_at": row["created_at"],
+            "comments": [{"public": False, "body": row["body"]}], "system": result.get("system", "demo"), "url": result.get("url", ""),
+            "sync": {"status": result.get("status", "created"), "detail": result.get("detail", "")}}

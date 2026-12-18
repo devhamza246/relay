@@ -30,7 +30,7 @@ def _section(text: str) -> dict:
 
 
 def build_payload(*, ticket: str, reason: str, urgency: str, sentiment: str, customer: str, summary: dict,
-                  transcript: list[dict]) -> dict:
+                  transcript: list[dict], helpdesk: str = "") -> dict:
     label = LABELS.get(reason, reason)
     lines = [f"*{'Customer' if m['role'] == 'customer' else 'Bot'}:* {escape(m['text'])}" for m in transcript]
     body = "\n".join(lines)
@@ -50,7 +50,7 @@ def build_payload(*, ticket: str, reason: str, urgency: str, sentiment: str, cus
             _section(f"*Suggested next step*\n{escape(summary['next_step'])}"),
             {"type": "divider"},
             _section(f"*Transcript*\n{body}"),
-            {"type": "context", "elements": [{"type": "mrkdwn", "text": "Sent by Relay. Fictional demo data."}]},
+            {"type": "context", "elements": [{"type": "mrkdwn", "text": "Sent by Relay. Fictional demo data." + (f" Helpdesk: {escape(helpdesk)}" if helpdesk else "")}]},
         ],
     }
 
