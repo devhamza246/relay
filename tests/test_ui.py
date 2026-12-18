@@ -130,14 +130,14 @@ def test_first_visit_starts_the_tour_and_it_can_be_stepped_skipped_and_restarted
     dialog = page.get_by_role("dialog", name="A support agent that knows when to stop")
     expect(dialog).to_be_visible()
     count = page.locator(".tour-count")
-    expect(count).to_have_text("Step 1 of 9")
+    expect(count).to_have_text("Step 1 of 10")
     expect(page.locator(".tour-back")).to_be_disabled()
     page.locator(".tour-next").click()
     page.locator(".tour-next").click()
-    expect(count).to_have_text("Step 3 of 9")
+    expect(count).to_have_text("Step 3 of 10")
     expect(page.locator("section.panel")).to_be_visible()  # the chat box is opened to be shown
     page.locator(".tour-back").click()
-    expect(count).to_have_text("Step 2 of 9")
+    expect(count).to_have_text("Step 2 of 10")
     expect(page.locator("section.panel")).to_be_hidden()
     page.get_by_role("button", name="Skip tour").click()
     expect(page.locator(".tour-root")).to_have_count(0)
@@ -147,16 +147,16 @@ def test_first_visit_starts_the_tour_and_it_can_be_stepped_skipped_and_restarted
     expect(page.get_by_role("button", name="Billing dispute")).to_be_enabled()
     expect(page.locator(".tour-root")).to_have_count(0)  # remembered
     page.get_by_role("button", name="Take the tour").click()
-    expect(count).to_have_text("Step 1 of 9")
+    expect(count).to_have_text("Step 1 of 10")
 
 
 def test_tour_works_from_the_keyboard(open_page):
     page = open_page(tour_seen=False)
     expect(page.locator(".tour-next")).to_be_focused()
     page.keyboard.press("Enter")
-    expect(page.locator(".tour-count")).to_have_text("Step 2 of 9")
+    expect(page.locator(".tour-count")).to_have_text("Step 2 of 10")
     page.keyboard.press("ArrowLeft")
-    expect(page.locator(".tour-count")).to_have_text("Step 1 of 9")
+    expect(page.locator(".tour-count")).to_have_text("Step 1 of 10")
     for _ in range(5):
         page.keyboard.press("Tab")
         assert page.evaluate("!!document.activeElement.closest('.tour-card')")  # focus cannot leave the dialog
@@ -168,8 +168,8 @@ def test_tour_works_from_the_keyboard(open_page):
 
 def test_every_step_fits_a_phone_screen_and_finishes(open_page):
     page = open_page(tour_seen=False, width=360, height=700)
-    for step in range(1, 10):
-        expect(page.locator(".tour-count")).to_have_text(f"Step {step} of 9")
+    for step in range(1, 11):
+        expect(page.locator(".tour-count")).to_have_text(f"Step {step} of 10")
         page.wait_for_timeout(300)  # the highlight transition
         card, spot = page.locator(".tour-card").bounding_box(), page.locator(".tour-spot").bounding_box()
         assert card["x"] >= 0 and card["x"] + card["width"] <= 360 and card["y"] >= 0 and card["y"] + card["height"] <= 700
@@ -180,7 +180,7 @@ def test_every_step_fits_a_phone_screen_and_finishes(open_page):
 
 def test_blocked_storage_does_not_break_the_page(open_page):
     page = open_page(tour_seen=False, init="Object.defineProperty(window, 'localStorage', {get() { throw new Error('blocked') }})")
-    expect(page.locator(".tour-count")).to_have_text("Step 1 of 9")
+    expect(page.locator(".tour-count")).to_have_text("Step 1 of 10")
     page.get_by_role("button", name="Skip tour").click()
     expect(page.get_by_role("button", name="Billing dispute")).to_be_enabled()
 
@@ -402,3 +402,14 @@ def test_slack_test_failures_are_marked_as_errors(open_page):
     page.get_by_label("Your Slack incoming webhook URL").fill("http://169.254.169.254/")
     page.get_by_role("button", name="Send test").click()
     expect(page.locator("#slack-state")).to_have_attribute("data-status", "error")
+
+
+def test_tour_has_a_step_for_the_slack_test_box(open_page):
+    page = open_page(tour_seen=False)
+    for _ in range(8):
+        page.locator(".tour-next").click()
+    expect(page.locator(".tour-count")).to_have_text("Step 9 of 10")
+    expect(page.locator(".tour-card h2")).to_have_text("Send a test to your own Slack (optional)")
+    assert page.evaluate("document.getElementById('slack-box').open")
+    page.locator(".tour-next").click()
+    assert not page.evaluate("document.getElementById('slack-box').open")  # restored when leaving the step
