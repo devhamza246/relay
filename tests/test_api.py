@@ -237,3 +237,15 @@ def test_slack_test_does_not_use_the_real_webhook(make_machine):
     client = slack_client(make_machine, lambda r: (seen.append(str(r.url)), httpx.Response(200))[1])
     client.post("/api/slack-test", headers={"X-Slack-Webhook": SLACK_URL})
     assert seen == [SLACK_URL]
+
+
+def test_session_exposes_zendesk_shaped_helpdesk_tickets(client):
+    sid = client.post("/api/sessions", json={}).json()["session_id"]
+    with client.stream("POST", f"/api/sessions/{sid}/messages", json={"text": "I was charged twice for order FW-10482."}) as r:
+        r.read()
+    data = client.get(f"/api/sessions/{sid}").json()
+    [t] = data["helpdesk"]
+    assert t["external_id"].startswith("FWT-") and t["id"] == t["external_id"] and t["system"] == "demo" and t["status"] == "open"
+    assert t["priority"] == "high" and t["tags"] == ["relay", "billing_dispute"] and t["requester"]["email"] == "maya.chen@example.com"
+    assert t["comments"][0]["body"] and t["sync"]["status"] == "created"
+    assert client.get("/api/status").json()["helpdesk"] == "demo"

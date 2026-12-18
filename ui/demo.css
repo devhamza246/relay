@@ -82,6 +82,14 @@ dt{color:var(--steel);font-weight:600}dd{margin:0;overflow-wrap:anywhere}
 .slack strong{font-weight:700}
 .fields{display:grid;grid-template-columns:1fr 1fr;gap:10px 18px;margin-bottom:8px}
 .slack hr{border:0;border-top:1px solid var(--rule);margin:10px 0}
+.zd{border:2px solid var(--ink);background:var(--paper);padding:14px 18px;margin-bottom:14px;max-width:760px}
+.zd-head{display:flex;flex-wrap:wrap;align-items:center;gap:8px;margin-bottom:6px}
+.zd h3{margin:4px 0 6px;font-size:17px;overflow-wrap:anywhere}
+.zd p{margin:0 0 8px}
+.zd-pill{border-radius:3px;padding:1px 8px;font-size:13px;font-weight:700;background:var(--wash);border:1px solid var(--ink)}
+.zd-pill.p-high,.zd-pill.p-urgent{background:var(--ink);color:var(--paper)}
+.zd-tag{display:inline-block;margin:0 6px 4px 0;padding:1px 8px;border:1px solid var(--rule);border-radius:3px;font-size:13px}
+.zd-comment{white-space:pre-wrap;overflow-wrap:anywhere;background:var(--wash);padding:10px 12px;margin:8px 0;font:inherit;font-size:14px;max-height:220px;overflow:auto}
 .badge{display:inline-block;border-radius:3px;padding:2px 9px;font-size:13px;font-weight:700;background:var(--ink);color:var(--paper);margin-bottom:12px}
 .badge.sent{background:var(--signal);color:var(--on-signal)}
 pre{overflow:auto;max-height:320px;background:var(--wash);border:1px solid var(--rule);padding:12px;font-size:12.5px;line-height:1.45}

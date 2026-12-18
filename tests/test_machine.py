@@ -133,3 +133,57 @@ def test_drafting_runs_alongside_triage_and_is_discarded_on_escalation(make_mach
     _, [r] = talk(machine, QUESTION, engine="x")
     assert r["outcome"] == "escalated" and "$14.95" not in r["text"]
     assert any("discarded" in note for note in r["notes"])
+
+
+# --- helpdesk ---------------------------------------------------------------------------------------------------------
+class RecordingHelpdesk:
+    mode = "demo"
+
+    def __init__(self, fail=False, raises=False):
+        self.tickets, self.fail, self.raises = [], fail, raises
+
+    def create(self, ticket):
+        from app.helpdesk import HelpdeskResult
+        self.tickets.append(ticket)
+        if self.raises:
+            raise RuntimeError("boom")
+        if self.fail:
+            return HelpdeskResult("failed", "demo", detail="down")
+        return HelpdeskResult("created", "demo", id=ticket.code)
+
+
+def test_handoff_creates_a_redacted_helpdesk_ticket(make_machine):
+    hd = RecordingHelpdesk()
+    machine = make_machine(helpdesk=hd)
+    sid, [r] = talk(machine, "I was charged twice for order FW-10482, card 4242 4242 4242 4242")
+    [t] = hd.tickets
+    assert t.code == r["ticket"] and t.priority == "high" and t.tags == ["relay", "billing_dispute"] and t.email == MAYA
+    assert "4242 4242 4242 4242" not in t.body and "charged twice" in t.body
+    assert r["helpdesk"]["status"] == "created" and r["helpdesk"]["code"] == r["ticket"]
+
+
+def test_security_handoff_is_urgent(make_machine):
+    hd = RecordingHelpdesk()
+    talk(make_machine(helpdesk=hd), "Someone logged into my account and changed my password. I think it was hacked.")
+    assert hd.tickets and hd.tickets[0].priority == "urgent"
+
+
+def test_helpdesk_failure_does_not_stop_the_handoff_or_slack(make_machine):
+    from app.slack import SlackClient
+    for hd in (RecordingHelpdesk(fail=True), RecordingHelpdesk(raises=True)):
+        machine = make_machine(helpdesk=hd, slack=SlackClient(""))
+        sid, [r] = talk(machine, "I was charged twice for order FW-10482. I want the extra charge reversed.")
+        assert r["outcome"] == "escalated" and r["handoff"]["delivery"] == "dry_run" and r["helpdesk"]["status"] == "failed"
+        assert machine.store.tickets(sid) and machine.store.handoffs(sid)
+
+
+def test_ticket_request_also_goes_to_the_helpdesk(make_machine):
+    hd = RecordingHelpdesk()
+    _, [r] = talk(make_machine(helpdesk=hd), "Please open a ticket: the desktop on my new desk has a scratch along one edge.")
+    assert r["outcome"] == "ticket_created" and [t.code for t in hd.tickets] == [r["ticket"]] and hd.tickets[0].tags == ["relay", "request"]
+
+
+def test_slack_footer_names_the_helpdesk_ticket(make_machine):
+    sid, [r] = talk(make_machine(helpdesk=RecordingHelpdesk()), "I was charged twice for order FW-10482.")
+    payload = make_machine().store.handoffs(sid)[0]["payload"]
+    assert f"Helpdesk: demo {r['ticket']}" in payload["blocks"][-1]["elements"][0]["text"]

@@ -9,6 +9,7 @@ Conversation states: open, awaiting_order_id, offered_human, escalated (terminal
 from __future__ import annotations
 
 import copy
+import logging
 import queue
 import re
 import threading
@@ -19,6 +20,7 @@ from typing import Iterator
 from . import prompts, rules
 from .citations import SentenceSplitter, check_sentence
 from .config import Settings
+from .helpdesk import DemoHelpdesk, HelpdeskTicket, display_name, priority_for
 from .llm import (AllowanceExhausted, LiveGate, LLMError, OwnKeyError, ReplayMiss, RuleEngine, Usage, format_transcript,
                   template_summary)
 from .redact import redact
@@ -55,8 +57,13 @@ HANDOFF_LEAD = {
 }
 
 
+log = logging.getLogger("relay")
+
+
 class Machine:
-    def __init__(self, settings: Settings, store: Store, sessions, retriever: Retriever, engines: dict, slack: SlackClient):
+    def __init__(self, settings: Settings, store: Store, sessions, retriever: Retriever, engines: dict, slack: SlackClient,
+                 helpdesk=None):
+        self.helpdesk = helpdesk or DemoHelpdesk()
         self.s, self.store, self.sessions, self.retriever = settings, store, sessions, retriever
         self.engines, self.slack = engines, slack
         self.rules_engine = engines.get("rules") or RuleEngine()
@@ -377,10 +384,23 @@ class _Turn:
         yield from self.finish("order_status", citations=[
             {"n": 1, "kind": "order", "slug": record["id"], "title": f"Order system (mock): {record['id']}", "record": record}])
 
+    def file_helpdesk(self, code: str, kind: str, reason: str, urgency: str, subject: str, transcript: list[dict]) -> dict:
+        """Create the ticket in the helpdesk. Never raises: a helpdesk problem must not stop a handoff."""
+        customer = self.state["customer"]
+        ticket = HelpdeskTicket(code=code, subject=subject, body=format_transcript(transcript), priority=priority_for(reason, urgency),
+                                tags=["relay", reason or kind], email=customer, name=display_name(customer))
+        try:
+            return {**self.m.helpdesk.create(ticket).as_dict(), "code": code}
+        except Exception:  # adapters should not raise; this is the last line of defence
+            log.exception("helpdesk adapter raised")
+            return {"status": "failed", "system": self.m.helpdesk.mode, "id": "", "url": "", "detail": "The helpdesk adapter failed.", "code": code}
+
     def open_ticket(self, triage: dict) -> Iterator[dict]:
         ticket_id = self.m.store.create_ticket(self.sid, "request", triage["urgency"], self.message,
                                                format_transcript(self.m.store.messages(self.sid)))
         code = ticket_code(ticket_id)
+        self.meta["helpdesk"] = self.file_helpdesk(code, "request", "", triage["urgency"], self.message,
+                                                   [{"role": m["role"], "text": m["text"]} for m in self.m.store.messages(self.sid)])
         self.state["state"] = "open"
         self.meta["tool"] = {"name": "create_ticket", "ticket": code}
         yield from self.say(f"I opened ticket {code} with your message [1].")
@@ -403,8 +423,11 @@ class _Turn:
         sentiment = "angry" if "angry" in self.meta.get("signals", []) else triage.get("sentiment", "neutral")
         ticket_id = self.m.store.create_ticket(self.sid, "handoff", urgency, f"{reason}: {self.message}", format_transcript(transcript))
         code = ticket_code(ticket_id)
+        self.meta["helpdesk"] = self.file_helpdesk(code, "handoff", reason, urgency, f"{reason}: {self.message}", transcript)
+        hd = self.meta["helpdesk"]
+        ref = f"{hd['system']} {hd['id']}" if hd["status"] == "created" else ""
         payload = build_payload(ticket=code, reason=reason, urgency=urgency, sentiment=sentiment,
-                                customer=self.state["customer"], summary=summary, transcript=transcript)
+                                customer=self.state["customer"], summary=summary, transcript=transcript, helpdesk=ref)
         handoff_id = self.m.store.create_handoff(self.sid, ticket_id, reason, summary, payload)
         delivery, detail = self.m.slack.deliver(payload)  # after the ticket is saved, so a Slack failure loses nothing
         self.m.store.set_delivery(handoff_id, delivery, detail)

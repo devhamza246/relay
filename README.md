@@ -56,6 +56,24 @@ flowchart TD
   token-protected endpoint, `GET /api/admin/export`. Conversations are deleted after 24 hours.
 - **Retrieval** is adapted (copied and trimmed) from my Stacklight project; embeddings are `bge-small-en-v1.5` on the CPU.
 
+## Helpdesk integration
+
+Every handoff and every "open a ticket" request is turned into a Zendesk-shaped ticket and created through a small adapter
+([`app/helpdesk.py`](app/helpdesk.py)): subject, the redacted transcript as the first comment, priority (security, safety and
+legal are `urgent`), tags (`relay`, the escalation reason), the customer as requester and Relay's ticket code as `external_id`.
+Slack stays the notification, and its footer names the helpdesk ticket.
+
+- **Demo helpdesk (default, what the live demo runs).** No network call: the ticket is shown in "What the human agent receives"
+  as a helpdesk card with its JSON, so you can see exactly what would be sent.
+- **Zendesk (optional).** Set `ZENDESK_SUBDOMAIN`, `ZENDESK_EMAIL` and `ZENDESK_API_TOKEN` and the same ticket is `POST`ed to
+  `https://<subdomain>.zendesk.com/api/v2/tickets.json` with token auth.
+- **Failure does not block a handoff.** If the helpdesk is down the customer still gets the handoff and Slack still posts; the
+  failure is shown on the card. The token is never logged or returned.
+
+**Honest status:** the Zendesk adapter is tested against a mocked HTTP transport only (request shape, auth header, retries,
+failures, no token leakage). It has **not** been run against a real Zendesk account. Design:
+[`docs/superpowers/specs/2026-12-18-helpdesk-integration-design.md`](docs/superpowers/specs/2026-12-18-helpdesk-integration-design.md).
+
 ## Results
 
 Measured on 2026-11-26. "Real model" is Claude Haiku 5.5 and Sonnet 5.5 called through the API. "Rules" is the offline
@@ -207,6 +225,7 @@ docker compose --env-file .env up -d --build --wait
 | Setting | Effect |
 |---|---|
 | `RELAY_LLM_MODE=auto` + `ANTHROPIC_API_KEY` | Recordings first, live on a miss. `live` always calls the model. Both are capped by `RELAY_DAILY_SPEND_CAP_USD` (default $0.05; 0 allows no call) and `RELAY_VISITOR_LIVE_PER_DAY` (default 8; 0 means no per-visitor limit). |
+| `ZENDESK_SUBDOMAIN`, `ZENDESK_EMAIL`, `ZENDESK_API_TOKEN` | Optional. When all three are set, handoffs and ticket requests are created in that Zendesk account instead of the demo helpdesk. Unset on the public demo. |
 | `SLACK_WEBHOOK_URL` | Handoffs are posted to Slack (at most `RELAY_SLACK_MAX_PER_HOUR`). On a public demo, any visitor can trigger one. |
 | `RELAY_ADMIN_TOKEN` | Enables the conversation export endpoint. |
 

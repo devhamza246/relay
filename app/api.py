@@ -18,6 +18,7 @@ from . import __version__
 from .config import Settings
 from .embed import Embedder
 from .llm import build_engines, utc_day
+from .helpdesk import build_helpdesk, ticket_view
 from .machine import Machine
 from .retrieval import Retriever
 from .sessions import Busy, RedisSessions
@@ -71,7 +72,7 @@ def create_app(settings: Settings | None = None, machine: Machine | None = None,
         embedder.query("warm up")  # load the model before the first customer
         engines, _ = build_engines(s)
         machine = Machine(s, Store(pool), RedisSessions(s.redis_url), Retriever(pool, embedder), engines,
-                          SlackClient(s.slack_webhook_url, s.slack_max_per_hour))
+                          SlackClient(s.slack_webhook_url, s.slack_max_per_hour), build_helpdesk(s))
     visitor_slack = visitor_slack or VisitorSlack()
     app = FastAPI(title="Relay", version=__version__)
     app.state.machine = machine
@@ -133,7 +134,7 @@ def create_app(settings: Settings | None = None, machine: Machine | None = None,
 
     @app.get("/api/status")
     def status(request: Request) -> dict:
-        return {"mode": s.llm_mode, "live_allowance": allowance(request), "version": __version__, "engines": s.engines, "slack": machine.slack.mode, "articles": store.article_count(),
+        return {"mode": s.llm_mode, "live_allowance": allowance(request), "version": __version__, "engines": s.engines, "slack": machine.slack.mode, "helpdesk": machine.helpdesk.mode, "articles": store.article_count(),
                 "customers": store.customers(), "suggestions": SUGGESTIONS, "retention_hours": s.retention_hours,
                 "models": {"triage": s.triage_model, "answer": s.answer_model, "summary": s.summary_model}}
 
@@ -183,8 +184,12 @@ def create_app(settings: Settings | None = None, machine: Machine | None = None,
     def transcript(sid: str) -> dict:
         """The conversation ID is a random secret: only its holder sees the transcript, tickets and Slack payload."""
         state = session(sid)
-        return {"state": state["state"], "failed_answers": state["failed"], "messages": store.messages(sid),
-                "tickets": store.tickets(sid), "handoffs": store.handoffs(sid)}
+        messages, tickets, handoffs = store.messages(sid), store.tickets(sid), store.handoffs(sid)
+        results = {r.get("code"): r for r in (m["meta"].get("helpdesk") for m in messages if m["role"] == "assistant" and m["meta"]) if r}
+        reasons = {h["ticket_id"]: h["reason"] for h in handoffs}
+        helpdesk = [ticket_view(t, state["customer"], reasons.get(t["id"], ""), results.get(t["code"])) for t in tickets]
+        return {"state": state["state"], "failed_answers": state["failed"], "messages": messages, "tickets": tickets, "handoffs": handoffs,
+                "helpdesk": helpdesk}
 
     @app.get("/api/articles/{slug}")
     def article(slug: str) -> dict:

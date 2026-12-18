@@ -47,6 +47,11 @@ class Settings:
     slack_webhook_url: str = field(default_factory=lambda: _env("SLACK_WEBHOOK_URL"))
     slack_max_per_hour: int = field(default_factory=lambda: int(_env("RELAY_SLACK_MAX_PER_HOUR", "20")))
 
+    # Optional real Zendesk. All three must be set, otherwise the built-in demo helpdesk is used.
+    zendesk_subdomain: str = field(default_factory=lambda: _env("ZENDESK_SUBDOMAIN"))
+    zendesk_email: str = field(default_factory=lambda: _env("ZENDESK_EMAIL"))
+    zendesk_api_token: str = field(default_factory=lambda: _env("ZENDESK_API_TOKEN"))
+
     visitor_slack_tests_per_day: int = field(default_factory=lambda: int(_env("RELAY_VISITOR_SLACK_TESTS_PER_DAY", "5")))
 
     admin_token: str = field(default_factory=lambda: _env("RELAY_ADMIN_TOKEN"))

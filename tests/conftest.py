@@ -50,9 +50,9 @@ def retriever(pool):
 
 @pytest.fixture
 def make_machine(pool, retriever):
-    def build(engines: dict | None = None, slack: SlackClient | None = None, **settings) -> Machine:
+    def build(engines: dict | None = None, slack: SlackClient | None = None, helpdesk=None, **settings) -> Machine:
         return Machine(Settings(database_url="", **settings), Store(pool), MemorySessions(), retriever,
-                       engines or {"rules": RuleEngine()}, slack or SlackClient(""))
+                       engines or {"rules": RuleEngine()}, slack or SlackClient(""), helpdesk)
 
     return build
 
