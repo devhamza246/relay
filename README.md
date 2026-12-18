@@ -43,6 +43,12 @@ flowchart TD
   one. A model outage cannot disable the rules (but see how weak the rules are on their own, below).
 - **Citation gate** ([`app/citations.py`](app/citations.py)): a model sentence reaches the customer only if it cites a
   retrieved source, every number in it appears in that source (or in the question), and it shares vocabulary with it.
+- **Try it with your own Slack:** the demo page has a "Send a test to your own Slack" box. Paste an incoming webhook and a
+  fixed, fictional handoff is posted to it (`POST /api/slack-test`). Only `https://hooks.slack.com/services/T…/B…/…` is
+  accepted; the host must resolve to a public address, redirects are not followed, the URL travels in a header, is used for
+  that one request and is never stored, logged or echoed back, and nothing a visitor typed goes into the message. Limited to
+  `RELAY_VISITOR_SLACK_TESTS_PER_DAY` (default 5) per visitor per day plus the per-minute limit. Design:
+  [`docs/superpowers/specs/2026-12-18-visitor-slack-test-design.md`](docs/superpowers/specs/2026-12-18-visitor-slack-test-design.md).
 - **Handoff is saved before Slack is called**, so a Slack failure loses nothing. A turn finishes even if the browser
   disconnects. After handoff the bot stops answering and appends new messages to the ticket.
 - **Every turn is logged** (triage, retrieval, citations, tokens, cost, latency) and exportable for evals through a

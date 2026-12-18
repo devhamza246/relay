@@ -166,3 +166,74 @@ def test_malformed_own_key_is_rejected_without_echo(client, bad):
     sid = client.post("/api/sessions", json={}).json()["session_id"]
     resp = send(client, sid, "hi", bad)
     assert resp.status_code == 400 and bad not in resp.text
+
+
+# --- visitor-supplied Slack webhook ---------------------------------------------------------------------------------
+SLACK_URL = "https://hooks.slack.com/services/" + "/".join(["T" + "0" * 8, "B" + "0" * 8, "X" * 24])
+
+
+def slack_client(make_machine, handler, **settings):
+    import httpx
+
+    from app.slack import VisitorSlack
+
+    machine = make_machine(**{"rate_limit_per_min": 100, "llm_mode": "rules", **settings})
+    visitor = VisitorSlack(http=httpx.Client(transport=httpx.MockTransport(handler)), resolver=lambda h: ["54.1.1.1"])
+    return TestClient(create_app(machine.s, machine, visitor_slack=visitor))
+
+
+def test_slack_test_sends_and_never_echoes_the_url(make_machine, caplog):
+    import logging
+
+    import httpx
+
+    seen = []
+    client = slack_client(make_machine, lambda r: (seen.append(r), httpx.Response(200))[1])
+    with caplog.at_level(logging.DEBUG):
+        resp = client.post("/api/slack-test", headers={"X-Slack-Webhook": SLACK_URL})
+    assert resp.status_code == 200 and resp.json()["status"] == "sent" and len(seen) == 1
+    assert "XXXX" not in resp.text and "XXXX" not in caplog.text
+
+
+def test_slack_test_rejects_bad_urls_without_a_request(make_machine):
+    import httpx
+
+    seen = []
+    client = slack_client(make_machine, lambda r: (seen.append(r), httpx.Response(200))[1])
+    for bad in ["http://169.254.169.254/", "https://evil.com/services/T0/B0/X", "", "https://hooks.slack.com/services/T0/B0/X?a=b"]:
+        resp = client.post("/api/slack-test", headers={"X-Slack-Webhook": bad})
+        assert resp.status_code == 400 and bad not in resp.text or bad == ""
+    assert client.post("/api/slack-test").status_code == 400 and not seen
+
+
+def test_slack_test_reports_slack_failure(make_machine):
+    import httpx
+
+    client = slack_client(make_machine, lambda r: httpx.Response(404))
+    resp = client.post("/api/slack-test", headers={"X-Slack-Webhook": SLACK_URL})
+    assert resp.status_code == 200 and resp.json()["status"] == "failed" and "404" in resp.json()["detail"]
+
+
+def test_slack_test_daily_limit(make_machine):
+    import httpx
+
+    client = slack_client(make_machine, lambda r: httpx.Response(200), visitor_slack_tests_per_day=2)
+    codes = [client.post("/api/slack-test", headers={"X-Slack-Webhook": SLACK_URL}).status_code for _ in range(3)]
+    assert codes == [200, 200, 429]
+
+
+def test_slack_test_minute_limit(make_machine):
+    import httpx
+
+    client = slack_client(make_machine, lambda r: httpx.Response(200), rate_limit_per_min=1)
+    codes = [client.post("/api/slack-test", headers={"X-Slack-Webhook": SLACK_URL}).status_code for _ in range(2)]
+    assert codes == [200, 429]
+
+
+def test_slack_test_does_not_use_the_real_webhook(make_machine):
+    import httpx
+
+    seen = []
+    client = slack_client(make_machine, lambda r: (seen.append(str(r.url)), httpx.Response(200))[1])
+    client.post("/api/slack-test", headers={"X-Slack-Webhook": SLACK_URL})
+    assert seen == [SLACK_URL]

@@ -21,7 +21,7 @@ from .llm import build_engines, utc_day
 from .machine import Machine
 from .retrieval import Retriever
 from .sessions import Busy, RedisSessions
-from .slack import SlackClient
+from .slack import SlackClient, VisitorSlack, parse_visitor_webhook
 from .store import Store, make_pool
 
 log = logging.getLogger("relay")
@@ -63,7 +63,7 @@ def sse(event: dict) -> str:
     return f"event: {event['type']}\ndata: {json.dumps(event, default=str)}\n\n"
 
 
-def create_app(settings: Settings | None = None, machine: Machine | None = None) -> FastAPI:
+def create_app(settings: Settings | None = None, machine: Machine | None = None, visitor_slack: VisitorSlack | None = None) -> FastAPI:
     s = settings or Settings()
     if machine is None:
         pool = make_pool(s.database_url)
@@ -72,6 +72,7 @@ def create_app(settings: Settings | None = None, machine: Machine | None = None)
         engines, _ = build_engines(s)
         machine = Machine(s, Store(pool), RedisSessions(s.redis_url), Retriever(pool, embedder), engines,
                           SlackClient(s.slack_webhook_url, s.slack_max_per_hour))
+    visitor_slack = visitor_slack or VisitorSlack()
     app = FastAPI(title="Relay", version=__version__)
     app.state.machine = machine
     store, sessions = machine.store, machine.sessions
@@ -163,6 +164,20 @@ def create_app(settings: Settings | None = None, machine: Machine | None = None)
 
         return StreamingResponse(stream_turn(sid, text, client_ip(request), key), media_type="text/event-stream",
                                  headers={"Cache-Control": "no-cache, no-transform", "X-Accel-Buffering": "no"})
+
+    @app.post("/api/slack-test")
+    def slack_test(request: Request) -> dict:
+        """Send one fixed, fictional message to the visitor's own Slack webhook. The URL travels in a header (not the body or
+        query string), is used for this request only, and is never stored, logged or echoed back."""
+        limit(request, "slacktest", s.rate_limit_per_min)
+        try:
+            url = parse_visitor_webhook((request.headers.get("x-slack-webhook") or "").strip())
+        except ValueError as exc:
+            raise HTTPException(400, str(exc)) from None
+        if s.visitor_slack_tests_per_day > 0 and sessions.day_hit(f"slack-test:{client_ip(request)}", utc_day().isoformat()) > s.visitor_slack_tests_per_day:
+            raise HTTPException(429, f"Test limit reached ({s.visitor_slack_tests_per_day} per day). Try again tomorrow.")
+        status, detail = visitor_slack.send(url)
+        return {"status": status, "detail": detail}
 
     @app.get("/api/sessions/{sid}")
     def transcript(sid: str) -> dict:

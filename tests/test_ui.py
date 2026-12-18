@@ -55,6 +55,10 @@ class Stub(SimpleHTTPRequestHandler):
 
     def do_POST(self):
         self.rfile.read(int(self.headers.get("Content-Length", 0)))
+        if self.path == "/api/slack-test":
+            Stub.slack_header = self.headers.get("X-Slack-Webhook")
+            code, body = self.behaviour.get("slack_reply", (200, {"status": "sent", "detail": "Slack accepted the test message. Check your channel."}))
+            return self._json(code, body)
         if self.path == "/api/sessions":
             return self._json(201, {"session_id": "s1"})
         if self.behaviour.get("message_fails", 0) > 0:
@@ -263,3 +267,35 @@ def test_new_chat_cancels_a_reply_in_flight(open_page):
     page.wait_for_timeout(3500)
     expect(page.locator(".msg")).to_have_count(1)  # only the greeting: the old reply never lands
     expect(page.locator("#state-badge")).to_contain_text("bot is handling")
+
+
+# -- visitor Slack webhook ------------------------------------------------------------------------------------------
+GOOD_HOOK = "https://hooks.slack.com/services/" + "/".join(["T" + "0" * 8, "B" + "0" * 8, "X" * 24])
+
+
+def test_slack_test_sends_the_url_in_a_header_and_reports_success(open_page):
+    page = open_page()
+    page.get_by_text("Send a test to your own Slack").click()
+    page.get_by_label("Your Slack incoming webhook URL").fill(GOOD_HOOK)
+    page.get_by_role("button", name="Send test").click()
+    expect(page.locator("#slack-state")).to_contain_text("Sent. Slack accepted")
+    assert Stub.slack_header == GOOD_HOOK
+
+
+def test_slack_test_refuses_other_hosts_without_a_request(open_page):
+    Stub.slack_header = None
+    page = open_page()
+    page.get_by_text("Send a test to your own Slack").click()
+    page.get_by_label("Your Slack incoming webhook URL").fill("http://169.254.169.254/")
+    page.get_by_role("button", name="Send test").click()
+    expect(page.locator("#slack-state")).to_contain_text("Nothing was sent")
+    assert Stub.slack_header is None
+
+
+def test_slack_test_shows_server_errors(open_page):
+    page = open_page(slack_reply=(429, {"detail": "Test limit reached (5 per day). Try again tomorrow."}))
+    page.get_by_text("Send a test to your own Slack").click()
+    page.get_by_label("Your Slack incoming webhook URL").fill(GOOD_HOOK)
+    page.get_by_role("button", name="Send test").click()
+    expect(page.locator("#slack-state")).to_contain_text("Test limit reached")
+    expect(page.get_by_role("button", name="Send test")).to_be_enabled()

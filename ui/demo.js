@@ -76,6 +76,27 @@
   $("own-key").value = "";
   $("forget-key").onclick = function () { $("own-key").value = ""; keyChanged(); };
 
+  var slackBusy = false;
+  function slackSend() {
+    var url = $("slack-url").value.trim(), state = $("slack-state");
+    if (slackBusy) return;
+    if (url.indexOf("https://hooks.slack.com/services/") !== 0) {
+      state.textContent = "That does not look like a Slack webhook (it starts with https://hooks.slack.com/services/). Nothing was sent.";
+      return;
+    }
+    slackBusy = true; $("slack-send").disabled = true; state.textContent = "Sending the test message…";
+    fetch("api/slack-test", { method: "POST", headers: { "X-Slack-Webhook": url } }).then(function (r) {
+      return r.json().catch(function () { return {}; }).then(function (data) { return { ok: r.ok, code: r.status, data: data }; });
+    }).then(function (res) {
+      if (res.ok && res.data.status === "sent") state.textContent = "Sent. " + res.data.detail;
+      else if (res.ok) state.textContent = "Not delivered: " + res.data.detail;
+      else state.textContent = (typeof res.data.detail === "string" ? res.data.detail : "The test could not be sent (HTTP " + res.code + ").");
+    }).catch(function () { state.textContent = "The demo server could not be reached. Nothing was sent."; })
+      .finally(function () { slackBusy = false; $("slack-send").disabled = false; });
+  }
+  $("slack-send").onclick = slackSend;
+  $("slack-url").value = "";
+
   function setBusy(busy) {
     Array.prototype.forEach.call(document.querySelectorAll("#chips button, #customer, #engine"), function (n) { n.disabled = busy; });
     if (!busy) Array.prototype.forEach.call(document.querySelectorAll("#chips button.loading"), function (b) {

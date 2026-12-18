@@ -3,10 +3,18 @@ otherwise the delivery is a dry run and says so."""
 from __future__ import annotations
 
 import collections
+import ipaddress
+import logging
+import re
+import socket
 import threading
 import time
 
 import httpx
+
+# httpx logs every request URL at INFO, and a webhook URL is a secret: keep it out of the logs.
+for _name in ("httpx", "httpcore"):
+    logging.getLogger(_name).setLevel(logging.WARNING)
 
 LABELS = {"billing_dispute": "Billing dispute", "legal": "Legal", "angry": "Angry customer", "human_request": "Asked for a human",
           "repeat_failure": "Two failed answers", "security": "Account security", "safety": "Product safety"}
@@ -82,3 +90,56 @@ class SlackClient:
             if resp.status_code < 500:
                 break
         return "failed", detail
+
+
+# --- Visitor-supplied webhook ---------------------------------------------------------------------------------------
+# A visitor can paste their own Slack incoming webhook and send one fixed, fictional message to it. The URL is a secret:
+# it is used for this single request, never stored, logged or echoed back in an error.
+VISITOR_WEBHOOK = re.compile(r"https://hooks\.slack\.com/services/T[A-Za-z0-9]{2,32}/B[A-Za-z0-9]{2,32}/[A-Za-z0-9]{8,64}")
+
+
+def parse_visitor_webhook(url: str) -> str:
+    """Strict allow-list: exactly https://hooks.slack.com/services/T../B../.. with nothing before or after it.
+    Raises ValueError; the message never contains the URL."""
+    if not isinstance(url, str) or len(url) > 200 or not VISITOR_WEBHOOK.fullmatch(url):
+        raise ValueError("That is not a Slack incoming webhook URL (https://hooks.slack.com/services/T.../B.../...).")
+    return url
+
+
+def resolve_host(host: str) -> list[str]:
+    return sorted({info[4][0] for info in socket.getaddrinfo(host, 443, proto=socket.IPPROTO_TCP)})
+
+
+def demo_payload() -> dict:
+    """Fixed fictional content: nothing a visitor typed ever goes into it."""
+    return build_payload(
+        ticket="FWT-TEST", reason="billing_dispute", urgency="high", sentiment="frustrated", customer="maya.chen@example.com",
+        summary={"summary": "Fictional test handoff from the Relay demo. A customer says an order was charged twice.",
+                 "suspected_intent": "Reverse a duplicate charge", "next_step": "Nothing to do: this is only a test message."},
+        transcript=[{"role": "customer", "text": "I was charged twice for order FW-10482. I want the extra charge reversed."},
+                    {"role": "bot", "text": "That needs a person. I have opened ticket FWT-TEST and passed on the details."}])
+
+
+class VisitorSlack:
+    """Sends the demo payload to a visitor's webhook. Redirects are never followed and hosts that resolve to a
+    non-public address are refused, so the request can only reach Slack."""
+
+    def __init__(self, http: httpx.Client | None = None, resolver=resolve_host):
+        self._http = http or httpx.Client(timeout=5, follow_redirects=False)
+        self._resolve = resolver
+
+    def send(self, url: str) -> tuple[str, str]:
+        """Returns (status, detail): sent or failed. url must already be parsed. Never raises, never includes the URL."""
+        try:
+            addresses = self._resolve("hooks.slack.com")
+            if not addresses or any(not ipaddress.ip_address(a).is_global for a in addresses):
+                return "failed", "Refused: the Slack host did not resolve to a public address."
+        except (OSError, ValueError):
+            return "failed", "Could not look up hooks.slack.com."
+        try:
+            resp = self._http.post(url, json=demo_payload(), follow_redirects=False)
+        except httpx.HTTPError as exc:
+            return "failed", f"Request failed: {type(exc).__name__}"  # never include the URL: it is a secret
+        if resp.status_code == 200:
+            return "sent", "Slack accepted the test message. Check your channel."
+        return "failed", f"Slack returned {resp.status_code}" + (" (the webhook was revoked or is wrong)" if resp.status_code in (403, 404) else "")
