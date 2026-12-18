@@ -47,6 +47,8 @@ class Settings:
     slack_webhook_url: str = field(default_factory=lambda: _env("SLACK_WEBHOOK_URL"))
     slack_max_per_hour: int = field(default_factory=lambda: int(_env("RELAY_SLACK_MAX_PER_HOUR", "20")))
 
+    visitor_slack_tests_per_day: int = field(default_factory=lambda: int(_env("RELAY_VISITOR_SLACK_TESTS_PER_DAY", "5")))
+
     admin_token: str = field(default_factory=lambda: _env("RELAY_ADMIN_TOKEN"))
     retention_hours: int = field(default_factory=lambda: int(_env("RELAY_RETENTION_HOURS", "24")))
     rate_limit_per_min: int = field(default_factory=lambda: int(_env("RELAY_RATE_LIMIT_PER_MIN", "20")))
