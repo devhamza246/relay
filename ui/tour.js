@@ -24,6 +24,9 @@
     { target: byId("key-box"), title: "Your own key (optional)",
       text: "Paste a separate, low-limit Anthropic key to ask without the demo's limits. It is used per message and never stored.",
       enter: function () { var d = document.getElementById("key-box"), was = d.open; d.open = true; return function () { d.open = was; }; } },
+    { target: byId("slack-box"), title: "Send a test to your own Slack (optional)",
+      text: "Paste a Slack incoming webhook to see a made-up handoff arrive in your own workspace. The address is used once and never stored.",
+      enter: function () { var d = document.getElementById("slack-box"), was = d.open; d.open = true; return function () { d.open = was; }; } },
     { target: byId("tour-button"), title: "That's it", text: "You can replay this tour from here at any time." }
   ];
 
