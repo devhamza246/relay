@@ -89,3 +89,9 @@ def test_transport_error_never_leaks_the_url(caplog):
     with caplog.at_level(logging.DEBUG):
         status, detail = make(handler).send(GOOD)
     assert status == "failed" and "XXXX" not in detail and "XXXX" not in caplog.text
+
+
+def test_httpx_request_logging_does_not_expose_the_url(caplog):
+    with caplog.at_level(logging.DEBUG):
+        make(lambda r: httpx.Response(200)).send(GOOD)
+    assert "XXXX" not in caplog.text

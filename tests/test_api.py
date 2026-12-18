@@ -177,7 +177,7 @@ def slack_client(make_machine, handler, **settings):
 
     from app.slack import VisitorSlack
 
-    machine = make_machine(rate_limit_per_min=100, llm_mode="rules", **settings)
+    machine = make_machine(**{"rate_limit_per_min": 100, "llm_mode": "rules", **settings})
     visitor = VisitorSlack(http=httpx.Client(transport=httpx.MockTransport(handler)), resolver=lambda h: ["54.1.1.1"])
     return TestClient(create_app(machine.s, machine, visitor_slack=visitor))
 

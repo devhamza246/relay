@@ -4,12 +4,17 @@ from __future__ import annotations
 
 import collections
 import ipaddress
+import logging
 import re
 import socket
 import threading
 import time
 
 import httpx
+
+# httpx logs every request URL at INFO, and a webhook URL is a secret: keep it out of the logs.
+for _name in ("httpx", "httpcore"):
+    logging.getLogger(_name).setLevel(logging.WARNING)
 
 LABELS = {"billing_dispute": "Billing dispute", "legal": "Legal", "angry": "Angry customer", "human_request": "Asked for a human",
           "repeat_failure": "Two failed answers", "security": "Account security", "safety": "Product safety"}
