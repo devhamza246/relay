@@ -3,6 +3,7 @@
 #   docker network create ingress_default   (only if you have no shared reverse-proxy network)
 #   docker compose --env-file .env up -d --build --wait
 #   open http://localhost:8817
+# Server: scripts/deploy-server.sh [sha] pulls the images CI built for that commit (RELAY_IMAGE_MODE=build forces a local build).
 # Safe by default: RELAY_LLM_MODE=replay with no API key in the container (recorded answers plus a rule-based engine) and a
 # dry-run Slack handoff.
 name: relay
@@ -41,7 +42,7 @@ services:
   bootstrap:
     container_name: relay-bootstrap
     build: .
-    image: relay-app:latest
+    image: ghcr.io/devhamza246/relay-app:${RELAY_IMAGE_TAG:-local}
     restart: "no"
     command: ["python", "-m", "app.bootstrap"]
     environment:
@@ -54,7 +55,7 @@ services:
 
   api:
     container_name: relay-api
-    image: relay-app:latest
+    image: ghcr.io/devhamza246/relay-app:${RELAY_IMAGE_TAG:-local}
     restart: unless-stopped
     environment:
       RELAY_DATABASE_URL: postgresql://relay_app:${RELAY_APP_DB_PASSWORD}@postgres:5432/relay
@@ -91,7 +92,7 @@ services:
   ui:
     container_name: relay-ui
     build: ./ui
-    image: relay-ui:latest
+    image: ghcr.io/devhamza246/relay-ui:${RELAY_IMAGE_TAG:-local}
     restart: unless-stopped
     depends_on:
       api:
