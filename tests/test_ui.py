@@ -413,3 +413,75 @@ def test_tour_has_a_step_for_the_slack_test_box(open_page):
     assert page.evaluate("document.getElementById('slack-box').open")
     page.locator(".tour-next").click()
     assert not page.evaluate("document.getElementById('slack-box').open")  # restored when leaving the step
+
+
+# -- auto-scroll to results -----------------------------------------------------------------------------------------
+SPY = ("window.__reveals = []; const _sv = Element.prototype.scrollIntoView;"
+       "Element.prototype.scrollIntoView = function (o) { window.__reveals.push({id: this.id, behavior: o && o.behavior}); return _sv.call(this, o); };")
+
+
+def _send_slack_test_from_the_top(page, hook=GOOD_HOOK):
+    """Fill the Slack box, then press Send from a scroll position where the result line is below the fold."""
+    page.get_by_text("Send a test to your own Slack").click()
+    page.get_by_label("Your Slack incoming webhook URL").fill(hook)
+    page.evaluate("window.scrollTo(0, 0)")
+    assert page.evaluate("document.getElementById('slack-state').getBoundingClientRect().top > innerHeight")
+    page.evaluate("document.getElementById('slack-send').click()")
+
+
+def _in_view(page, selector):
+    return page.evaluate("(s) => { const r = document.querySelector(s).getBoundingClientRect(); return r.top >= 0 && r.top < innerHeight * 0.6 }", selector)
+
+
+def test_slack_result_below_the_fold_is_scrolled_into_view_and_focused(open_page):
+    page = open_page(height=420, init=SPY)
+    _send_slack_test_from_the_top(page)
+    expect(page.locator("#slack-state")).to_have_attribute("data-status", "sent")
+    page.wait_for_function("(() => { const r = document.getElementById('slack-state').getBoundingClientRect(); return r.top >= 0 && r.bottom <= innerHeight })()")
+    expect(page.locator("#slack-state")).to_be_focused()
+    assert page.evaluate("window.__reveals")[-1] == {"id": "slack-state", "behavior": "smooth"}
+
+
+def test_a_result_already_on_screen_does_not_move_the_page(open_page):
+    page = open_page(height=900, init=SPY)
+    page.get_by_text("Send a test to your own Slack").click()
+    page.get_by_label("Your Slack incoming webhook URL").fill(GOOD_HOOK)
+    page.get_by_role("button", name="Send test").click()
+    expect(page.locator("#slack-state")).to_have_attribute("data-status", "sent")
+    page.wait_for_timeout(600)
+    assert page.evaluate("window.__reveals") == []
+
+
+def test_scrolling_by_hand_while_waiting_cancels_the_auto_scroll(open_page):
+    page = open_page(height=420, slack_delay=0.8)
+    _send_slack_test_from_the_top(page)
+    page.mouse.wheel(0, 40)
+    expect(page.locator("#slack-state")).to_have_attribute("data-status", "sent")
+    page.wait_for_timeout(1000)
+    assert page.evaluate("scrollY") < 200  # nowhere near the result, which sits far below
+
+
+def test_reduced_motion_jumps_instead_of_gliding(open_page):
+    page = open_page(height=420, init=SPY)
+    page.emulate_media(reduced_motion="reduce")
+    _send_slack_test_from_the_top(page)
+    expect(page.locator("#slack-state")).to_have_attribute("data-status", "sent")
+    page.wait_for_function("window.__reveals.length > 0")
+    assert page.evaluate("window.__reveals")[-1]["behavior"] == "auto"
+
+
+def test_a_chip_result_is_scrolled_to_but_keeps_focus_in_the_chat(open_page):
+    page = open_page(height=420, width=1280)
+    page.evaluate("window.scrollTo(0, 0)")
+    page.locator("#chips button", has_text="Billing dispute").click()
+    expect(page.locator("#lane")).to_have_attribute("data-at", "human")
+    page.wait_for_function("(() => { const r = document.getElementById('handoff').getBoundingClientRect(); return r.top >= 0 && r.top < innerHeight * 0.6 })()")
+    assert not page.evaluate("document.activeElement.id === 'handoff'")
+
+
+def test_phone_result_is_reached_without_sideways_scroll(open_page):
+    page = open_page(width=375, height=667)
+    _send_slack_test_from_the_top(page)
+    expect(page.locator("#slack-state")).to_have_attribute("data-status", "sent")
+    page.wait_for_function("(() => { const r = document.getElementById('slack-state').getBoundingClientRect(); return r.top >= 0 && r.bottom <= innerHeight })()")
+    assert page.evaluate("document.documentElement.scrollWidth") <= 375

@@ -44,7 +44,7 @@
     RelayWidget.subtitle({ recorded: "Recorded model answers", rules: "Rule-based offline demo", live: "Recorded first, then live" }[engine] || "");
   }
 
-  var usingKey = false, lastAllowance = null;
+  var usingKey = false, lastAllowance = null, chipReveal = null;
   function showAllowance(a) {
     var box = $("allowance");
     lastAllowance = a;
@@ -85,6 +85,7 @@
       slackState("error", "That does not look like a Slack webhook (it starts with https://hooks.slack.com/services/). Nothing was sent.");
       return;
     }
+    var reveal = RelayReveal.begin();
     slackBusy = true; $("slack-send").disabled = true; $("slack-send").classList.add("loading"); slackState("sending", "Sending the test message…");
     fetch("api/slack-test", { method: "POST", headers: { "X-Slack-Webhook": url } }).then(function (r) {
       return r.json().catch(function () { return {}; }).then(function (data) { return { ok: r.ok, code: r.status, data: data }; });
@@ -93,7 +94,10 @@
       else if (res.ok) slackState("error", "Not delivered: " + res.data.detail);
       else slackState("error", typeof res.data.detail === "string" ? res.data.detail : "The test could not be sent (HTTP " + res.code + ").");
     }).catch(function () { slackState("error", "The demo server could not be reached. Nothing was sent."); })
-      .finally(function () { slackBusy = false; $("slack-send").disabled = false; $("slack-send").classList.remove("loading"); });
+      .finally(function () {
+        slackBusy = false; $("slack-send").disabled = false; $("slack-send").classList.remove("loading");
+        reveal.show($("slack-state"), true);
+      });
   }
   $("slack-send").onclick = slackSend;
   $("slack-url").value = "";
@@ -118,7 +122,8 @@
       var b = el("button", s.label); b.type = "button"; b.style.setProperty("--i", $("chips").children.length); b.title = s.turns.join(" / ");
       b.onclick = function () {
         if (RelayWidget.busy()) return;
-        configure(); b.classList.add("loading"); b.setAttribute("aria-busy", "true"); RelayWidget.open(); sequence(s.turns);
+        configure(); b.classList.add("loading"); b.setAttribute("aria-busy", "true"); RelayWidget.open();
+        chipReveal = RelayReveal.begin(); sequence(s.turns);
       };
       $("chips").appendChild(b);
     });
@@ -245,12 +250,14 @@
   });
   window.addEventListener("relay:done", function (e) {
     clearDecisionWait(); showDecision(e.detail.event); showState(e.detail.event); showHandoff(e.detail.session); refreshAllowance();
+    // Only for the example buttons: typed chat messages keep the visitor where they are. Focus stays in the chat.
+    if (chipReveal) chipReveal.show($(e.detail.event.state === "escalated" ? "handoff" : "decision"), false);
   });
   window.addEventListener("relay:failed", function () {
     clearDecisionWait(); problem($("decision"), "That message did not go through. Use “Try again” in the chat.");
   });
   window.addEventListener("relay:reset", function () {
-    view++; clearDecisionWait(); badge("bot", "The bot is handling this conversation");
+    view++; if (chipReveal) { chipReveal.cancel(); chipReveal = null; } clearDecisionWait(); badge("bot", "The bot is handling this conversation");
     $("handoff").className = "muted"; $("handoff").textContent = "No handoff in this conversation yet.";
     $("decision").className = "muted"; $("decision").textContent = "Send a message to see what the agent decides.";
   });
