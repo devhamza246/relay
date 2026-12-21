@@ -475,7 +475,7 @@ def test_a_chip_result_is_scrolled_to_but_keeps_focus_in_the_chat(open_page):
     page.evaluate("window.scrollTo(0, 0)")
     page.locator("#chips button", has_text="Billing dispute").click()
     expect(page.locator("#lane")).to_have_attribute("data-at", "human")
-    page.wait_for_function("(() => { const r = document.getElementById('handoff').getBoundingClientRect(); return r.top >= 0 && r.top < innerHeight * 0.6 })()")
+    page.wait_for_function("(() => { const r = document.getElementById('handoff').getBoundingClientRect(); return r.top >= 0 && r.bottom <= innerHeight })()")
     assert not page.evaluate("document.activeElement.id === 'handoff'")
 
 
