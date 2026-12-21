@@ -4,5 +4,5 @@ USER root
 RUN apk upgrade --no-cache
 USER 101
 COPY nginx.conf /etc/nginx/conf.d/default.conf
-COPY index.html logo.svg archivo.woff2 demo.css demo.js widget.js tour.js /usr/share/nginx/html/
+COPY index.html logo.svg archivo.woff2 demo.css demo.js reveal.js widget.js tour.js /usr/share/nginx/html/
 EXPOSE 8080
