@@ -51,7 +51,9 @@ flowchart TD
   `RELAY_VISITOR_SLACK_TESTS_PER_DAY` (default 5) per visitor per day plus the per-minute limit. Design:
   [`docs/superpowers/specs/2026-12-18-visitor-slack-test-design.md`](docs/superpowers/specs/2026-12-18-visitor-slack-test-design.md).
 - **Handoff is saved before Slack is called**, so a Slack failure loses nothing. A turn finishes even if the browser
-  disconnects. After handoff the bot stops answering and appends new messages to the ticket.
+  disconnects. After handoff the bot stops answering and appends new messages to the ticket. If one of them raises something
+  serious that was not part of the handoff (safety, security, legal, billing), the ticket is raised and Slack is alerted again,
+  once per reason. That second alert is not sent to the helpdesk ticket.
 - **Every turn is logged** (triage, retrieval, citations, tokens, cost, latency) and exportable for evals through a
   token-protected endpoint, `GET /api/admin/export`. Conversations are deleted after 24 hours.
 - **Retrieval** is adapted (copied and trimmed) from my Stacklight project; embeddings are `bge-small-en-v1.5` on the CPU.
@@ -259,11 +261,13 @@ The confidence thresholds were picked on a separate development set, [`calibrati
 - Order lookups are limited to the signed-in customer. In the demo the "sign-in" is a dropdown of fictional customers:
   **there is no authentication**, and a real deployment needs one.
 - A conversation ID is a random secret; only its holder can read the transcript, tickets and Slack payload.
-- Card numbers (Luhn-valid) and "password: …" style secrets are masked before storage, model calls or Slack. Other personal
+- Card numbers (Luhn-valid, also when an expiry date or security code follows) and secrets such as "password: …" or "cvv 123"
+  are masked before storage, model calls or Slack. A password given in free wording can still slip through, and other personal
   data is **not** detected. Customer text is escaped for Slack.
 - Using this with real customers needs privacy notices, a data processing agreement with the model provider, a retention
   policy and a way to answer deletion requests. None of that is provided here.
 - Out of scope: voice, Zendesk or Intercom sync, other languages, refunds, an agent inbox, analytics.
+- Failed model calls and undelivered Slack handoffs are logged as warnings, by kind only, never with a key or webhook address.
 - Not done: load testing, accessibility audit, backups.
 
 MIT licensed.

@@ -15,6 +15,7 @@ import httpx
 # httpx logs every request URL at INFO, and a webhook URL is a secret: keep it out of the logs.
 for _name in ("httpx", "httpcore"):
     logging.getLogger(_name).setLevel(logging.WARNING)
+log = logging.getLogger("relay")
 
 LABELS = {"billing_dispute": "Billing dispute", "legal": "Legal", "angry": "Angry customer", "human_request": "Asked for a human",
           "repeat_failure": "Two failed answers", "security": "Account security", "safety": "Product safety"}
@@ -75,6 +76,7 @@ class SlackClient:
             while self._sent and now - self._sent[0] > 3600:
                 self._sent.popleft()
             if len(self._sent) >= self.max_per_hour:
+                log.warning("Slack handoff not sent: hourly limit reached")
                 return "throttled", f"Hourly Slack limit ({self.max_per_hour}) reached; the ticket is still open."
             self._sent.append(now)
         detail = ""
@@ -89,6 +91,7 @@ class SlackClient:
             detail = f"Slack returned {resp.status_code}"
             if resp.status_code < 500:
                 break
+        log.warning("Slack handoff not delivered: %s", detail)
         return "failed", detail
 
 

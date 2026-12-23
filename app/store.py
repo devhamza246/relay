@@ -78,6 +78,9 @@ class Store:
     def append_to_ticket(self, ticket_id: int, text: str) -> None:
         self._exec("UPDATE tickets SET body = body || %s WHERE id = %s", (f"\nCustomer (after handoff): {text}", ticket_id))
 
+    def raise_ticket(self, ticket_id: int, priority: str) -> None:
+        self._exec("UPDATE tickets SET priority = %s WHERE id = %s", (priority, ticket_id))
+
     def tickets(self, conversation_id: str) -> list[dict]:
         rows = self._all("SELECT id, kind, priority, subject, body, status, created_at::text FROM tickets WHERE conversation_id = %s "
                          "ORDER BY id", (conversation_id,))

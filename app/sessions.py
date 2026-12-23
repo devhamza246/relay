@@ -13,7 +13,7 @@ TTL = 24 * 3600
 
 def new_state(customer: str, engine: str) -> dict:
     return {"customer": customer, "engine": engine, "state": "open", "failed": 0, "turns": 0, "ticket_id": None,
-            "previous_question": ""}
+            "previous_question": "", "alerted": []}
 
 
 class Busy(RuntimeError):

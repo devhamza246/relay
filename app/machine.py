@@ -46,6 +46,7 @@ SMALLTALK_REPLY = "Hi, I'm Relay, the Fernwick Goods support assistant. Ask me a
 THANKS_REPLY = "You're welcome. Is there anything else I can help with?"
 ASK_ORDER = "I can check that. What is the order number? It looks like FW-12345."
 DECLINED = "No problem. Ask me anything else whenever you're ready."
+SAFETY_FIRST = "Your safety comes first: if anyone is in danger, contact your local emergency services. "
 HANDOFF_LEAD = {
     "billing_dispute": "A billing problem needs a person, so I'm handing this over.",
     "legal": "This needs a person on our team, so I'm handing it over.",
@@ -53,7 +54,7 @@ HANDOFF_LEAD = {
     "human_request": "Sure, I'm handing you to a person.",
     "repeat_failure": "I haven't managed to answer this, so I'm handing you to a person.",
     "security": "Account security needs a person, so I'm handing this over.",
-    "safety": "Your safety comes first: if anyone is in danger, contact your local emergency services. I'm handing this to a person.",
+    "safety": SAFETY_FIRST + "I'm handing this to a person.",
 }
 
 
@@ -188,10 +189,7 @@ class _Turn:
     def run(self) -> Iterator[dict]:
         self.m.store.add_message(self.sid, "customer", self.message)
         if self.state["state"] == "escalated":
-            self.m.store.append_to_ticket(self.state["ticket_id"], self.message)
-            yield from self.say(f"A human agent has this conversation under ticket {ticket_code(self.state['ticket_id'])}. "
-                                "I've added your message to it.")
-            yield from self.finish("with_human", ticket=ticket_code(self.state["ticket_id"]))
+            yield from self.after_handoff()
             return
 
         yield {"type": "status", "text": "Reading your message"}
@@ -200,12 +198,8 @@ class _Turn:
         triage = self.triage()
         self.meta["triage"] = triage
 
-        # 1. Escalation rules come first. Lexical signals always count; the model's triage can add to them.
-        reasons = rules.escalation_signals(self.message)
-        if triage["intent"] in rules.ESCALATION_REASONS:
-            reasons.append(triage["intent"])
-        if triage["sentiment"] == "angry":
-            reasons.append("angry")
+        # 1. Escalation rules come first.
+        reasons = self.reasons(triage)
         offered = self.state["state"] == "offered_human"
         if offered and rules.AFFIRM.match(self.message):
             reasons.append("human_request")
@@ -270,6 +264,15 @@ class _Turn:
         query = f"{previous} {self.message}".strip()
         return _Speculation(lambda: self.m.retriever.search(query, k=self.m.s.retrieval_k), self.threshold(), self.engine,
                             self.message, previous)
+
+    def reasons(self, triage: dict) -> list[str]:
+        """Reasons to involve a person. Lexical signals always count; the model's triage can add to them."""
+        found = rules.escalation_signals(self.message)
+        if triage["intent"] in rules.ESCALATION_REASONS:
+            found.append(triage["intent"])
+        if triage["sentiment"] == "angry":
+            found.append("angry")
+        return found
 
     # -- steps ----------------------------------------------------------------------------------------------------
     def triage(self) -> dict:
@@ -400,7 +403,7 @@ class _Turn:
                                                format_transcript(self.m.store.messages(self.sid)))
         code = ticket_code(ticket_id)
         self.meta["helpdesk"] = self.file_helpdesk(code, "request", "", triage["urgency"], self.message,
-                                                   [{"role": m["role"], "text": m["text"]} for m in self.m.store.messages(self.sid)])
+                                                   self.transcript())
         self.state["state"] = "open"
         self.meta["tool"] = {"name": "create_ticket", "ticket": code}
         yield from self.say(f"I opened ticket {code} with your message [1].")
@@ -410,14 +413,8 @@ class _Turn:
     def escalate(self, reason: str) -> Iterator[dict]:
         yield {"type": "status", "text": "Preparing the handoff"}
         yield from self.say(HANDOFF_LEAD[reason])
-        transcript = [{"role": m["role"], "text": m["text"]} for m in self.m.store.messages(self.sid)]
-        try:
-            summary, usage = self.engine.summarize(transcript, reason)
-            self.usage.append(usage)
-            summary = {k: str(summary[k]) for k in ("summary", "suspected_intent", "next_step")}
-        except (LLMError, KeyError, TypeError):
-            summary = template_summary(transcript, reason)
-            self.notes.append("Template summary used (no model summary available).")
+        transcript = self.transcript()
+        summary = self.summary(transcript, reason)
         triage = self.meta.get("triage", {})
         urgency = "high" if reason not in ("human_request", "repeat_failure") else triage.get("urgency", "normal")
         sentiment = "angry" if "angry" in self.meta.get("signals", []) else triage.get("sentiment", "neutral")
@@ -426,11 +423,49 @@ class _Turn:
         self.meta["helpdesk"] = self.file_helpdesk(code, "handoff", reason, urgency, f"{reason}: {self.message}", transcript)
         hd = self.meta["helpdesk"]
         ref = f"{hd['system']} {hd['id']}" if hd["status"] == "created" else ""
-        payload = build_payload(ticket=code, reason=reason, urgency=urgency, sentiment=sentiment,
-                                customer=self.state["customer"], summary=summary, transcript=transcript, helpdesk=ref)
-        handoff_id = self.m.store.create_handoff(self.sid, ticket_id, reason, summary, payload)
-        delivery, detail = self.m.slack.deliver(payload)  # after the ticket is saved, so a Slack failure loses nothing
-        self.m.store.set_delivery(handoff_id, delivery, detail)
-        self.state.update(state="escalated", ticket_id=ticket_id)
+        delivery, detail = self.alert(ticket_id, reason, summary, transcript, urgency, sentiment, ref)
+        self.state.update(state="escalated", ticket_id=ticket_id, alerted=self.meta.get("signals", [reason]))
         yield from self.say(f"Your ticket is {code}. The agent gets this conversation and a summary, so you won't need to repeat yourself.")
         yield from self.finish("escalated", ticket=code, reason=reason, handoff={"delivery": delivery, "detail": detail})
+
+    def transcript(self) -> list[dict]:
+        return [{"role": m["role"], "text": m["text"]} for m in self.m.store.messages(self.sid)]
+
+    def summary(self, transcript: list[dict], reason: str) -> dict:
+        try:
+            summary, usage = self.engine.summarize(transcript, reason)
+            self.usage.append(usage)
+            return {k: str(summary[k]) for k in ("summary", "suspected_intent", "next_step")}
+        except (LLMError, KeyError, TypeError):
+            self.notes.append("Template summary used (no model summary available).")
+            return template_summary(transcript, reason)
+
+    def alert(self, ticket_id: int, reason: str, summary: dict, transcript: list[dict], urgency: str, sentiment: str,
+              helpdesk: str = "") -> tuple[str, str]:
+        """Record a handoff on the ticket, then tell Slack: a Slack failure loses nothing."""
+        payload = build_payload(ticket=ticket_code(ticket_id), reason=reason, urgency=urgency, sentiment=sentiment,
+                                customer=self.state["customer"], summary=summary, transcript=transcript, helpdesk=helpdesk)
+        handoff_id = self.m.store.create_handoff(self.sid, ticket_id, reason, summary, payload)
+        delivery, detail = self.m.slack.deliver(payload)
+        self.m.store.set_delivery(handoff_id, delivery, detail)
+        return delivery, detail
+
+    def after_handoff(self) -> Iterator[dict]:
+        """A person has the conversation: the bot only passes messages on. Something serious that was not part of the handoff
+        (a fire, a stolen account) must not wait in the ticket, so it alerts again, once per reason."""
+        ticket_id, code = self.state["ticket_id"], ticket_code(self.state["ticket_id"])
+        self.m.store.append_to_ticket(ticket_id, self.message)
+        triage = self.meta["triage"] = self.triage()
+        alerted = self.state.get("alerted", [])
+        new = [r for r in rules.SERIOUS_REASONS if r in self.reasons(triage) and r not in alerted]
+        if not new:
+            yield from self.say(f"A human agent has this conversation under ticket {code}. I've added your message to it.")
+            yield from self.finish("with_human", ticket=code)
+            return
+        self.meta["signals"] = new
+        reason, transcript = new[0], self.transcript()
+        self.m.store.raise_ticket(ticket_id, "high")
+        delivery, detail = self.alert(ticket_id, reason, self.summary(transcript, reason), transcript, "high", triage["sentiment"])
+        self.state["alerted"] = [*alerted, *new]
+        yield from self.say((SAFETY_FIRST if reason == "safety" else "") + f"I've marked ticket {code} as urgent and added your message to it.")
+        yield from self.finish("with_human", ticket=code, reason=reason, handoff={"delivery": delivery, "detail": detail})
