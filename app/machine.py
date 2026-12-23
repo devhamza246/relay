@@ -22,7 +22,7 @@ from .citations import SentenceSplitter, check_sentence
 from .config import Settings
 from .helpdesk import DemoHelpdesk, HelpdeskTicket, display_name, priority_for
 from .llm import (AllowanceExhausted, LiveGate, LLMError, OwnKeyError, ReplayMiss, RuleEngine, Usage, format_transcript,
-                  template_summary)
+                  template_summary, utc_day)
 from .redact import redact
 from .retrieval import Retriever
 from .sessions import new_state
@@ -45,6 +45,7 @@ KEY_FAILED = ("I couldn't get an answer using your Anthropic key. Check that it 
 SMALLTALK_REPLY = "Hi, I'm Relay, the Fernwick Goods support assistant. Ask me about orders, returns, billing, your account or our products."
 THANKS_REPLY = "You're welcome. Is there anything else I can help with?"
 ASK_ORDER = "I can check that. What is the order number? It looks like FW-12345."
+TICKET_LIMIT = "I can't open more tickets for you right now. The ones I already opened still stand. " + OFFER
 DECLINED = "No problem. Ask me anything else whenever you're ready."
 SAFETY_FIRST = "Your safety comes first: if anyone is in danger, contact your local emergency services. "
 HANDOFF_LEAD = {
@@ -75,18 +76,23 @@ class Machine:
         self.sessions.save(sid, new_state(customer, engine))
         return sid
 
-    def handle(self, sid: str, text: str, visitor: str = "", own_key: str = "") -> Iterator[dict]:
+    def handle(self, sid: str, text: str, visitor: str = "", own_key: str = "", message_id: str = "") -> Iterator[dict]:
         with self.sessions.lock(sid):
             state = self.sessions.load(sid)
             if state is None:
                 raise KeyError(sid)
-            turn = _Turn(self, sid, state, redact(text.strip()), visitor, own_key)
+            last = state.get("last")
+            if message_id and last and last["message_id"] == message_id:  # a retry of a message that did go through
+                yield {"type": "token", "text": last["done"]["text"]}
+                yield last["done"]
+                return
+            turn = _Turn(self, sid, state, redact(text.strip()), visitor, own_key, message_id)
             yield from turn.run()
 
-    def run(self, sid: str, text: str, visitor: str = "", own_key: str = "") -> dict:
+    def run(self, sid: str, text: str, visitor: str = "", own_key: str = "", message_id: str = "") -> dict:
         """Non-streaming convenience for tests and evals: the final event, plus timings."""
         start, first, done = time.perf_counter(), None, {}
-        for event in self.handle(sid, text, visitor, own_key):
+        for event in self.handle(sid, text, visitor, own_key, message_id):
             if event["type"] == "token" and first is None:
                 first = (time.perf_counter() - start) * 1000
             if event["type"] == "done":
@@ -142,8 +148,10 @@ class _Speculation:
 
 
 class _Turn:
-    def __init__(self, machine: Machine, sid: str, state: dict, message: str, visitor: str = "", own_key: str = ""):
+    def __init__(self, machine: Machine, sid: str, state: dict, message: str, visitor: str = "", own_key: str = "",
+                 message_id: str = ""):
         self.m, self.sid, self.state, self.message = machine, sid, state, message
+        self.visitor, self.message_id = visitor, message_id
         self.engine = machine.engines.get(state["engine"]) or machine.rules_engine
         self.used_own_key = False
         if hasattr(self.engine, "gate"):  # a model engine: work on a per-message copy
@@ -179,12 +187,14 @@ class _Turn:
             self.meta["own_key"] = True  # the fact only; the key itself is never part of any record
         data = {"outcome": outcome, "state": self.state["state"], "failed_answers": self.state["failed"],
                 "engine": engine, **self.meta, **extra}
-        self.m.sessions.save(self.sid, self.state)
         self.m.store.set_state(self.sid, self.state["state"])
         self.m.store.add_message(self.sid, "assistant", self.reply, {
             **data, "usage": [u.to_dict() for u in self.usage], "notes": self.notes,
             "latency_ms": round((time.perf_counter() - self.started) * 1000, 1)})
-        yield {"type": "done", "text": self.reply, "notes": self.notes, "usage": [u.to_dict() for u in self.usage], **data}
+        done = {"type": "done", "text": self.reply, "notes": self.notes, "usage": [u.to_dict() for u in self.usage], **data}
+        self.state["last"] = {"message_id": self.message_id, "done": done} if self.message_id else None
+        self.m.sessions.save(self.sid, self.state)
+        yield done
 
     def run(self) -> Iterator[dict]:
         self.m.store.add_message(self.sid, "customer", self.message)
@@ -220,7 +230,7 @@ class _Turn:
             return
 
         # 3. Tools.
-        order = rules.order_id(self.message)
+        order = self.order_id()
         if triage["intent"] == "create_ticket" or rules.CREATE_TICKET.search(self.message):
             yield from self.open_ticket(triage)
             return
@@ -244,12 +254,18 @@ class _Turn:
         # 4. Answer from the help center.
         yield from self.answer()
 
+    def order_id(self) -> str | None:
+        return rules.order_id(self.message, bare=self.state["state"] == "awaiting_order_id")
+
+    def over_daily_limit(self, kind: str, per_day: int) -> bool:
+        return bool(self.visitor) and per_day > 0 and self.m.sessions.day_hit(f"{kind}:{self.visitor}", utc_day().isoformat()) > per_day
+
     # -- drafting -------------------------------------------------------------------------------------------------
     def looks_like_a_question(self) -> bool:
         """Cheap lexical pre-check: only then is it worth drafting an answer before triage has finished."""
         declining = self.state["state"] == "offered_human" and (rules.AFFIRM.match(self.message) or rules.DECLINE.match(self.message))
         return (rules.classify(self.message)["intent"] == "question" and not declining
-                and not rules.escalation_signals(self.message) and not rules.order_id(self.message))
+                and not rules.escalation_signals(self.message) and not self.order_id())
 
     def previous_question(self) -> str:
         """A very short follow-up ("what about Canada?") is searched together with the previous question."""
@@ -379,7 +395,7 @@ class _Turn:
             yield from self.say(f"I can't find order {order} on your account. Please check the number, or ask me for a human agent.")
             yield from self.finish("unknown")
             return
-        self.state["state"] = "open"
+        self.state.update(state="open", failed=0)  # that worked. A cited answer does not reset the count: it may not have helped
         items = ", ".join(record["items"])
         yield from self.say(f"Order {record['id']} ({items}, ${record['total']}) is {record['status']} [1].")
         for sentence in re.split(r"(?<=[.!?])\s+", record["detail"].strip()):
@@ -399,6 +415,12 @@ class _Turn:
             return {"status": "failed", "system": self.m.helpdesk.mode, "id": "", "url": "", "detail": "The helpdesk adapter failed.", "code": code}
 
     def open_ticket(self, triage: dict) -> Iterator[dict]:
+        opened = sum(t["kind"] == "request" for t in self.m.store.tickets(self.sid))
+        if opened >= self.m.s.max_tickets_per_conversation or self.over_daily_limit("ticket", self.m.s.visitor_tickets_per_day):
+            self.state["state"] = "offered_human"
+            yield from self.say(TICKET_LIMIT)
+            yield from self.finish("ticket_limit")
+            return
         ticket_id = self.m.store.create_ticket(self.sid, "request", triage["urgency"], self.message,
                                                format_transcript(self.m.store.messages(self.sid)))
         code = ticket_code(ticket_id)
@@ -446,7 +468,11 @@ class _Turn:
         payload = build_payload(ticket=ticket_code(ticket_id), reason=reason, urgency=urgency, sentiment=sentiment,
                                 customer=self.state["customer"], summary=summary, transcript=transcript, helpdesk=helpdesk)
         handoff_id = self.m.store.create_handoff(self.sid, ticket_id, reason, summary, payload)
-        delivery, detail = self.m.slack.deliver(payload)
+        if self.m.slack.mode == "webhook" and self.over_daily_limit("handoff", self.m.s.visitor_handoffs_per_day):
+            log.warning("Slack handoff not sent: one visitor reached the daily limit")
+            delivery, detail = "throttled", "This visitor's daily Slack limit is reached; the ticket is still open."
+        else:
+            delivery, detail = self.m.slack.deliver(payload)
         self.m.store.set_delivery(handoff_id, delivery, detail)
         return delivery, detail
 

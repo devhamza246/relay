@@ -52,6 +52,9 @@ class Settings:
     zendesk_email: str = field(default_factory=lambda: _env("ZENDESK_EMAIL"))
     zendesk_api_token: str = field(default_factory=lambda: _env("ZENDESK_API_TOKEN"))
 
+    # Per visitor and UTC day, so one visitor cannot use up the shared Slack channel or flood the ticket queue. 0 = no limit.
+    visitor_handoffs_per_day: int = field(default_factory=lambda: int(_env("RELAY_VISITOR_HANDOFFS_PER_DAY", "5")))
+    visitor_tickets_per_day: int = field(default_factory=lambda: int(_env("RELAY_VISITOR_TICKETS_PER_DAY", "10")))
     visitor_slack_tests_per_day: int = field(default_factory=lambda: int(_env("RELAY_VISITOR_SLACK_TESTS_PER_DAY", "5")))
 
     admin_token: str = field(default_factory=lambda: _env("RELAY_ADMIN_TOKEN"))
@@ -59,6 +62,8 @@ class Settings:
     rate_limit_per_min: int = field(default_factory=lambda: int(_env("RELAY_RATE_LIMIT_PER_MIN", "20")))
     max_message_chars: int = 1000
     max_messages_per_conversation: int = 30
+    max_tickets_per_conversation: int = 3
+    max_concurrent_turns: int = field(default_factory=lambda: int(_env("RELAY_MAX_CONCURRENT_TURNS", "24")))
 
     @property
     def engines(self) -> list[str]:

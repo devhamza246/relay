@@ -5,6 +5,7 @@
 """
 from __future__ import annotations
 
+import contextlib
 import copy
 import hashlib
 import json
@@ -67,6 +68,11 @@ def cost_of(model: str, tokens_in: int, tokens_out: int) -> float:
     return 0.0
 
 
+def _tokens(text: str) -> int:
+    """A rough upper estimate, used only to reserve budget and to price a reply that was cut off."""
+    return len(text) // 3 + 1
+
+
 def utc_day() -> date:
     return datetime.now(timezone.utc).date()
 
@@ -90,19 +96,41 @@ class LiveGate:
 
 
 class Budget:
-    """Daily spend cap (UTC day), in memory. A cap of 0 allows no live call at all."""
+    """Daily spend cap (UTC day). A cap of 0 allows no live call at all. The likely cost of a call is reserved before it is
+    made, so simultaneous calls cannot all pass the check; the total is kept in ``sessions`` so an API restart does not
+    reset it."""
 
-    def __init__(self, cap_usd: float):
-        self.cap, self._day, self._spent, self._lock = cap_usd, utc_day(), 0.0, threading.Lock()
+    def __init__(self, cap_usd: float, sessions=None):
+        self.cap, self._sessions, self._reserved, self._lock = cap_usd, sessions, 0.0, threading.Lock()
+        self._start(utc_day())
+
+    def _start(self, day: date) -> None:
+        self._day, self._spent = day, self._sessions.spend(day.isoformat()) if self._sessions else 0.0
 
     def _roll(self) -> None:
         if utc_day() != self._day:
-            self._day, self._spent = utc_day(), 0.0
+            self._start(utc_day())
+
+    def reserve(self, usd: float) -> None:
+        with self._lock:
+            self._roll()
+            if self._spent + self._reserved >= self.cap:
+                raise AllowanceExhausted("global")
+            self._reserved += usd
+
+    def release(self, usd: float) -> None:
+        with self._lock:
+            self._reserved = max(0.0, self._reserved - usd)
 
     def add(self, usd: float) -> None:
         with self._lock:
             self._roll()
             self._spent += usd
+            if self._sessions:
+                try:
+                    self._sessions.add_spend(self._day.isoformat(), usd)
+                except Exception as exc:  # the answer is already paid for; this process still counts it
+                    log.warning("could not store today's spend: %s", type(exc).__name__)
 
     @property
     def spent(self) -> float:
@@ -227,12 +255,25 @@ class ModelEngine:
         # live mode re-asks the API; replay, auto and record serve the cassette
         return self.cassette.entries.get(key) if self.s.llm_mode != "live" or self.replay_only else None
 
-    def _finish(self, usage: Usage, key: str, text: str, record: bool = True) -> None:
+    @contextlib.contextmanager
+    def _reserving(self, model: str, prompt: str, max_tokens: int) -> Iterator[None]:
+        """Holds the most this call is likely to cost while it runs. The real cost is added by ``_charge``."""
+        usd = 0.0 if self.own_key else cost_of(model, _tokens(prompt), max_tokens)
+        if usd:
+            self.budget.reserve(usd)
+        try:
+            yield
+        finally:
+            self.budget.release(usd)
+
+    def _charge(self, usage: Usage) -> None:
+        """Called as soon as a reply was billed, before anything can go wrong with using it."""
         usage.cost_usd = cost_of(usage.model, usage.input_tokens, usage.output_tokens)
-        if self.own_key:
-            return  # the visitor's own spend: not counted against the demo and never recorded
-        self.budget.add(usage.cost_usd)
-        if record and self.s.llm_mode == "record":
+        if not self.own_key:  # the visitor's own spend is not counted against the demo
+            self.budget.add(usage.cost_usd)
+
+    def _record(self, usage: Usage, key: str, text: str) -> None:
+        if not self.own_key and self.s.llm_mode == "record":
             self.cassette.add({"key": key, "role": usage.role, "model": usage.model, "text": text,
                                "input_tokens": usage.input_tokens, "output_tokens": usage.output_tokens,
                                "latency_ms": round(usage.latency_ms), "first_token_ms": round(usage.first_token_ms)})
@@ -244,17 +285,19 @@ class ModelEngine:
             return json.loads(hit["text"]), Usage(role, model, hit["input_tokens"], hit["output_tokens"], cached=True)
         client = self._anthropic()
         start = time.perf_counter()
-        try:
-            msg = client.messages.create(
-                model=model, max_tokens=max_tokens, system=system, messages=[{"role": "user", "content": user}],
-                thinking={"type": "disabled"},
-                output_config={"effort": "low", "format": {"type": "json_schema", "schema": schema}})
-            text = "".join(b.text for b in msg.content if b.type == "text")
-            data = json.loads(text)
-        except Exception as exc:  # any provider or parsing failure: the caller falls back to rules/templates
-            raise self._failure(role, exc) from None
-        usage = Usage(role, model, msg.usage.input_tokens, msg.usage.output_tokens, (time.perf_counter() - start) * 1000)
-        self._finish(usage, key, text)
+        with self._reserving(model, system + user, max_tokens):
+            try:
+                msg = client.messages.create(
+                    model=model, max_tokens=max_tokens, system=system, messages=[{"role": "user", "content": user}],
+                    thinking={"type": "disabled"},
+                    output_config={"effort": "low", "format": {"type": "json_schema", "schema": schema}})
+                usage = Usage(role, model, msg.usage.input_tokens, msg.usage.output_tokens, (time.perf_counter() - start) * 1000)
+                self._charge(usage)
+                text = "".join(b.text for b in msg.content if b.type == "text")
+                data = json.loads(text)
+            except Exception as exc:  # any provider or parsing failure: the caller falls back to rules/templates
+                raise self._failure(role, exc) from None
+        self._record(usage, key, text)
         return data, usage
 
     def triage(self, message: str) -> tuple[dict, Usage]:
@@ -271,22 +314,29 @@ class ModelEngine:
             yield from re.findall(r"\S+\s*", hit["text"])
             return
         client = self._anthropic()
-        start, first, parts = time.perf_counter(), 0.0, []
-        try:
-            with client.messages.stream(
-                    model=model, max_tokens=500, system=prompts.ANSWER_SYSTEM, messages=[{"role": "user", "content": user}],
-                    thinking={"type": "between_tools"}, output_config={"effort": "low"}) as stream:
-                for delta in stream.text_stream:
-                    first = first or (time.perf_counter() - start) * 1000
-                    parts.append(delta)
-                    yield delta
-                final = stream.get_final_message()
-        except Exception as exc:
-            raise self._failure("answer", exc) from None
-        record = Usage("answer", model, final.usage.input_tokens, final.usage.output_tokens,
-                       (time.perf_counter() - start) * 1000, first)
+        start, first, parts, final = time.perf_counter(), 0.0, [], None
+        with self._reserving(model, prompts.ANSWER_SYSTEM + user, 500):
+            try:
+                with client.messages.stream(
+                        model=model, max_tokens=500, system=prompts.ANSWER_SYSTEM, messages=[{"role": "user", "content": user}],
+                        thinking={"type": "between_tools"}, output_config={"effort": "low"}) as stream:
+                    for delta in stream.text_stream:
+                        first = first or (time.perf_counter() - start) * 1000
+                        parts.append(delta)
+                        yield delta
+                    final = stream.get_final_message()
+            except Exception as exc:
+                raise self._failure("answer", exc) from None
+            finally:
+                if final:
+                    tokens = final.usage.input_tokens, final.usage.output_tokens
+                else:  # cut off midway: what arrived is billed, so count an estimate
+                    tokens = (_tokens(prompts.ANSWER_SYSTEM + user), _tokens("".join(parts))) if parts else (0, 0)
+                record = Usage("answer", model, *tokens, (time.perf_counter() - start) * 1000, first)
+                self._charge(record)
         usage.append(record)
-        self._finish(record, key, "".join(parts), record=final.stop_reason == "end_turn")
+        if final.stop_reason == "end_turn":
+            self._record(record, key, "".join(parts))
         if final.stop_reason == "refusal":
             raise LLMError("the model declined to answer")
 
@@ -295,8 +345,8 @@ class ModelEngine:
                           prompts.summary_user(format_transcript(transcript), reason), prompts.SUMMARY_SCHEMA, 400)
 
 
-def build_engines(settings: Settings) -> tuple[dict, Budget]:
-    budget = Budget(settings.daily_spend_cap_usd)
+def build_engines(settings: Settings, sessions=None) -> tuple[dict, Budget]:
+    budget = Budget(settings.daily_spend_cap_usd, sessions)
     engines: dict = {"rules": RuleEngine()}
     names = settings.engines
     if "recorded" in names or "live" in names:  # in auto mode the "live" engine serves recordings first

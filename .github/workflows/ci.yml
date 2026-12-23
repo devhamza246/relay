@@ -26,8 +26,15 @@ jobs:
         options: >-
           --health-cmd "pg_isready -U postgres -h 127.0.0.1"
           --health-interval 5s --health-timeout 5s --health-retries 12
+      redis:
+        image: redis:7-alpine
+        ports: ["56379:6379"]
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 5s --health-timeout 3s --health-retries 12
     env:
       FASTEMBED_CACHE_PATH: ${{ github.workspace }}/.fastembed
+      RELAY_TEST_REDIS_URL: redis://127.0.0.1:56379/0
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -37,7 +44,7 @@ jobs:
         with:
           path: .fastembed
           key: fastembed-bge-small-en-v1.5
-      - run: pip install -e ".[dev]" "git+https://github.com/devhamza246/gauge.git"
+      - run: pip install -c constraints.txt -e ".[dev]" "git+https://github.com/devhamza246/gauge.git"
       - run: python -m playwright install --with-deps chromium
       - run: pytest -q
 
@@ -68,7 +75,7 @@ jobs:
         with:
           path: .fastembed
           key: fastembed-bge-small-en-v1.5
-      - run: pip install -e . && python -m app.bootstrap
+      - run: pip install -c constraints.txt -e . && python -m app.bootstrap
       - uses: devhamza246/gauge@main
         with:
           config: eval/gauge.yml
@@ -89,6 +96,7 @@ jobs:
   # image tagged with the commit SHA. scripts/deploy-server.sh pulls that exact tag instead of building on the server.
   images:
     name: Image (build, Trivy, ${{ matrix.image }})
+    needs: [tests, eval-gate]  # a commit that fails them never gets a deployable image
     runs-on: ubuntu-latest
     timeout-minutes: 30
     permissions:
@@ -130,7 +138,7 @@ jobs:
 
       # HIGH findings are report-only; fixable CRITICAL findings fail the build.
       - name: Report ${{ matrix.image }} image (HIGH+CRITICAL, non-blocking)
-        uses: aquasecurity/trivy-action@v0.36.0
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25  # v0.36.0
         with:
           image-ref: relay-${{ matrix.image }}:scan
           severity: HIGH,CRITICAL
@@ -139,7 +147,7 @@ jobs:
           exit-code: "0"
 
       - name: Gate ${{ matrix.image }} image (CRITICAL)
-        uses: aquasecurity/trivy-action@v0.36.0
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25  # v0.36.0
         env:
           TRIVY_SKIP_DB_UPDATE: "true"
           TRIVY_SKIP_JAVA_DB_UPDATE: "true"

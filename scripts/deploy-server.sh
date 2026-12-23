@@ -4,6 +4,8 @@
 # Pulls ghcr.io/devhamza246/relay-{app,ui}:<sha> (needs `docker login ghcr.io` on this host) and starts the
 # stack with --no-build. Any pull failure, a dirty checkout, or RELAY_IMAGE_MODE=build falls back to a local
 # build, so a deploy never depends on the registry. Needs .env and the ingress_default network, like README.
+# The running tag is written to .image.env. For any other compose command that recreates containers, pass both files:
+#   docker compose --env-file .env --env-file .image.env up -d      (without it compose falls back to the "local" image)
 set -euo pipefail
 cd "$(dirname -- "${BASH_SOURCE[0]}")/.."
 sha="${1:-}"
@@ -26,10 +28,13 @@ pull_ci_images() {
 }
 
 if pull_ci_images; then
+    tag="$sha"
     echo "Deploying CI-built images for $sha"
     RELAY_IMAGE_TAG="$sha" "${compose[@]}" up -d --no-build --wait
 else
+    tag=local
     echo "CI images unavailable or disabled; building locally" >&2
     RELAY_IMAGE_TAG=local "${compose[@]}" up -d --build --wait
 fi
+echo "RELAY_IMAGE_TAG=$tag" > .image.env
 echo "Deployed relay ${sha:0:12}"

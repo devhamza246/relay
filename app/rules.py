@@ -31,18 +31,19 @@ BILLING = _rx(
     r"\bwhere(?: is|'s) my (?:money|refund)",
     r"\brefund .{0,30}(?:never|still not|hasn'?t|has not) (?:arrived|come|shown|appeared|been (?:paid|issued))",
     r"\b(?:wrong|incorrect) (?:amount|charge)",
-    r"\bgive me (?:my money back|a refund)", r"\bi (?:want|need|demand) (?:my money back|a refund|the (?:extra )?charge (?:reversed|refunded))",
+    r"\bgive me (?:my money back|a refund\b(?! (?:estimate|policy|form|timeline)))", r"\bi (?:want|need|demand) (?:my money back|a refund|the (?:extra )?charge (?:reversed|refunded))",
 )
 LEGAL = _rx(
     r"\blawyers?\b", r"\battorneys?\b", r"\bsolicitors?\b", r"\blegal (?:action|proceedings|advice|team)\b",
     r"\b(?:i(?:'ll| will| am going to|'m going to| intend to)|we(?:'ll| will)) sue\b", r"\bsu(?:e|ing) (?:you|your)\b", r"\blawsuit\b",
-    r"\bcourt\b", r"\bsmall claims\b", r"\bconsumer (?:protection|law|rights (?:act|agency))\b", r"\btrading standards\b",
+    r"(?<!basketball )(?<!tennis )(?<!squash )(?<!badminton )(?<!volleyball )(?<!pickleball )(?<!sports )(?<!food )\bcourt\b",
+    r"\bsmall claims\b", r"\bconsumer (?:protection|law|rights (?:act|agency))\b", r"\btrading standards\b",
     r"\bombudsman\b", r"\bgdpr\b", r"\bccpa\b", r"\b(?:erase|delete) all (?:of )?(?:my )?(?:personal )?data\b", r"\bformal complaint\b",
 )
 ANGRY = _rx(
     r"\bf[\*u]+\w*(?:ing|k)\b", r"\bf\*{2,}\w*", r"\bbullshit\b", r"\bwtf\b", r"\bcrap\b",
     r"\bunacceptable\b", r"\bridiculous\b", r"\boutrage(?:d|ous)\b", r"\bfurious\b", r"\blivid\b",
-    r"\b(?:so|very|really|extremely) angry\b", r"\bi(?: a|')m angry\b", r"\bworst\b", r"\bscam(?:mers?)?\b", r"\buseless\b",
+    r"\b(?:so|very|really|extremely) angry\b", r"\bi(?: a|')m angry\b", r"\bworst\b(?![- ]case\b)(?!(?: \w+){1,3} (?:for|to)\b[^.!?]*\?)", r"\bscam(?:mers?)?\b", r"\buseless\b",
     r"\bfed up\b", r"\bdisgust(?:ed|ing)\b", r"\b(?:complete|total|absolute) (?:joke|disgrace|shambles)\b",
     r"\bnever (?:shopping|ordering|buying)\b.{0,30}\bagain\b",
     r"\b(?:really|very|so|extremely) (?:frustrated|disappointed|upset)\b",
@@ -58,7 +59,11 @@ SECURITY = _rx(
     r"\b(?:my )?card (?:was|has been) stolen\b", r"\bidentity theft\b",
 )
 SAFETY = _rx(
-    r"\bsmok(?:e|ing)\b.{0,60}", r"\bcaught (?:on )?fire\b", r"\b(?:on fire|sparks?|sparking|melt(?:ed|ing))\b", r"\belectric(?:al)? shock\b",
+    # not the colour, nor a question about a detector; a detector that went off does count
+    r"(?<!non-)(?<!non )\bsmok(?:e|ing)\b(?![- ](?:gr[ae]y|colou?r|finish|glass|free|detectors?|alarms?)\b)",
+    r"\bsmoke (?:detector|alarm)s? (?:(?:is|was|keeps|kept|has been) )?(?:went|goes|going|gone|beeping|ringing|triggered)\b",
+    r"^(?!\W*(?:will|would|could|can|might|does|do)\b)[\s\S]*\b(?:set|sets|setting|triggered) (?:off )?(?:my|the|our) smoke (?:detector|alarm)",
+    r"\bcaught (?:on )?fire\b", r"\b(?:on fire|sparks?|sparking|melt(?:ed|ing))\b", r"\belectric(?:al)? shock\b",
     r"\bburn(?:ed|t|ing)\b", r"\b(?:injured|injury)\b", r"\bhurt (?:me|my|myself|himself|herself|themselves)\b", r"\bcollapsed on\b",
 )
 NEGATIVE_FEEDBACK = _rx(
@@ -98,8 +103,9 @@ def escalation_signals(text: str) -> list[str]:
     return [r for r in ESCALATION_REASONS if r in found]
 
 
-def order_id(text: str) -> str | None:
-    m = ORDER_ID.search(text)
+def order_id(text: str, bare: bool = False) -> str | None:
+    """``bare`` also accepts just the five digits in a short reply: the bot has asked for the number."""
+    m = ORDER_ID.search(text) or (bare and len(text.split()) <= 6 and re.search(r"(?<![\d$.,])\b(\d{5})\b", text))
     return f"FW-{m.group(1)}" if m else None
 
 

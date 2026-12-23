@@ -2,6 +2,7 @@ __pycache__/
 *.egg-info/
 .venv/
 .env
+.image.env
 sync.sh
 .pytest_cache/
 gauge-report.md

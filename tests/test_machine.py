@@ -233,3 +233,83 @@ def test_every_reason_in_the_handoff_message_counts_as_alerted(make_machine):
     slack = RecordingSlack()
     talk(make_machine(slack=slack), "I was charged twice and my lawyer will be in touch", "I was charged twice, still waiting")
     assert len(slack.payloads) == 1
+
+
+def test_one_visitor_cannot_use_up_the_slack_channel(make_machine):
+    slack = RecordingSlack()
+    machine = make_machine(slack=slack, visitor_handoffs_per_day=2)
+    deliveries = [machine.run(machine.start(MAYA, "rules"), "I was charged twice", visitor="203.0.113.9")["handoff"]["delivery"] for _ in range(3)]
+    assert deliveries == ["sent", "sent", "throttled"] and len(slack.payloads) == 2
+    other = machine.run(machine.start(MAYA, "rules"), "I was charged twice", visitor="198.51.100.2")
+    assert other["handoff"]["delivery"] == "sent"
+
+
+def test_ticket_requests_are_limited_per_conversation(make_machine):
+    hd = RecordingHelpdesk()
+    sid, results = talk(make_machine(helpdesk=hd), *["please open a ticket about my chair"] * 4)
+    assert [r["outcome"] for r in results] == ["ticket_created"] * 3 + ["ticket_limit"] and len(hd.tickets) == 3
+    assert results[3]["state"] == "offered_human"
+
+
+def test_ticket_requests_are_limited_per_visitor(make_machine):
+    machine = make_machine(visitor_tickets_per_day=2)
+    outcomes = [machine.run(machine.start(MAYA, "rules"), "open a ticket please", visitor="203.0.113.9")["outcome"] for _ in range(3)]
+    assert outcomes == ["ticket_created", "ticket_created", "ticket_limit"]
+
+
+def test_a_repeated_message_id_returns_the_same_reply_without_acting_twice(machine):
+    sid = machine.start(MAYA, "rules")
+    first, second = (machine.run(sid, "please open a ticket", message_id="m1") for _ in range(2))
+    assert second["text"] == first["text"] and second["ticket"] == first["ticket"] and len(machine.store.tickets(sid)) == 1
+    assert machine.run(sid, "please open a ticket", message_id="m2")["ticket"] != first["ticket"]
+
+
+def test_a_bare_number_answers_the_order_question(machine):
+    _, [ask, got] = talk(machine, "Where is my order?", "10482")
+    assert ask["outcome"] == "need_order_id" and got["outcome"] == "order_status" and "shipped" in got["text"]
+
+
+def backdate(machine, database_url, sid, hours, messages=True):
+    with psycopg.connect(database_url) as conn:
+        for table, column in (("conversations", "id"), *([("messages", "conversation_id")] if messages else [])):
+            conn.execute(f"UPDATE {table} SET created_at = now() - make_interval(hours => %s) WHERE {column} = %s", (hours, sid))
+
+
+def test_retention_counts_from_the_last_message(machine, database_url):
+    sid, _ = talk(machine, "hello")
+    backdate(machine, database_url, sid, 25, messages=False)
+    machine.store.purge(24)
+    assert machine.store.conversation(sid) and machine.run(sid, "hello")["outcome"] == "smalltalk"
+    backdate(machine, database_url, sid, 25)
+    machine.store.purge(24)
+    assert machine.store.conversation(sid) is None
+
+
+def test_export_returns_messages_and_handoffs_per_conversation(machine):
+    a, _ = talk(machine, "I was charged twice")
+    b, _ = talk(machine, "hello")
+    rows = {r["id"]: r for r in machine.store.export(1000)}
+    assert [m["role"] for m in rows[a]["messages"]] == ["customer", "assistant"] and rows[a]["handoffs"][0]["reason"] == "billing_dispute"
+    assert rows[b]["handoffs"] == [] and rows[b]["messages"][0]["text"] == "hello"
+
+
+class Agreeing(RuleEngine):
+    """A model that repeats a wrong figure from the customer's question as if the source said it."""
+
+    def stream_answer(self, question, hits, previous, usage):
+        yield "The return window is 90 days [1]. "
+
+
+def test_a_wrong_figure_from_the_question_is_not_confirmed(make_machine):
+    _, [r] = talk(make_machine({"rules": Agreeing()}), "Is the return window 90 days?")
+    assert r["outcome"] == "unknown" and "90 days" not in r["text"]
+
+
+def test_success_clears_an_earlier_failed_answer(machine):
+    sid, results = talk(machine, "Where is order FW-99999?", "Where is order FW-10482?", "Do you have shops in Berlin?")
+    assert [r["outcome"] for r in results] == ["unknown", "order_status", "unknown"]
+
+
+def test_unhelpful_answers_in_a_row_still_reach_a_person(machine):
+    _, results = talk(machine, "How much does express delivery cost?", "That didn't help", "How much does express delivery cost?", "That didn't help")
+    assert results[-1]["outcome"] == "escalated"

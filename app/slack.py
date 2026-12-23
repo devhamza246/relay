@@ -26,8 +26,13 @@ def escape(text: str) -> str:
     return text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
 
 
+def _mrkdwn(text: str) -> dict:
+    """verbatim: Slack does not turn addresses or #names a customer typed into links."""
+    return {"type": "mrkdwn", "text": text, "verbatim": True}
+
+
 def _section(text: str) -> dict:
-    return {"type": "section", "text": {"type": "mrkdwn", "text": text[:2900]}}
+    return {"type": "section", "text": _mrkdwn(text[:2900])}
 
 
 def build_payload(*, ticket: str, reason: str, urgency: str, sentiment: str, customer: str, summary: dict,
@@ -42,16 +47,16 @@ def build_payload(*, ticket: str, reason: str, urgency: str, sentiment: str, cus
         "blocks": [
             {"type": "header", "text": {"type": "plain_text", "text": f"Handoff {ticket}: {label}"}},
             {"type": "section", "fields": [
-                {"type": "mrkdwn", "text": f"*Customer*\n{escape(customer)}"},
-                {"type": "mrkdwn", "text": f"*Urgency*\n{urgency}"},
-                {"type": "mrkdwn", "text": f"*Sentiment*\n{sentiment}"},
-                {"type": "mrkdwn", "text": f"*Suspected intent*\n{escape(summary['suspected_intent'])[:300]}"},
+                _mrkdwn(f"*Customer*\n{escape(customer)}"),
+                _mrkdwn(f"*Urgency*\n{urgency}"),
+                _mrkdwn(f"*Sentiment*\n{sentiment}"),
+                _mrkdwn(f"*Suspected intent*\n{escape(summary['suspected_intent'])[:300]}"),
             ]},
             _section(f"*Summary*\n{escape(summary['summary'])}"),
             _section(f"*Suggested next step*\n{escape(summary['next_step'])}"),
             {"type": "divider"},
             _section(f"*Transcript*\n{body}"),
-            {"type": "context", "elements": [{"type": "mrkdwn", "text": "Sent by Relay. Fictional demo data." + (f" Helpdesk: {escape(helpdesk)}" if helpdesk else "")}]},
+            {"type": "context", "elements": [_mrkdwn("Sent by Relay. Fictional demo data." + (f" Helpdesk: {escape(helpdesk)}" if helpdesk else ""))]},
         ],
     }
 
