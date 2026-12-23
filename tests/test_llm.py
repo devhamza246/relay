@@ -146,3 +146,67 @@ def test_a_visitors_bad_key_is_not_logged_as_a_fault(tmp_path, caplog, monkeypat
     with pytest.raises(LLMError):
         engine(tmp_path, "auto").with_key("sk-ant-x").triage("x")
     assert caplog.text == ""
+
+
+def test_simultaneous_calls_cannot_run_past_the_cap(tmp_path):
+    """The first call reserves its likely cost, so the others see the cap as reached while it is still running."""
+    import threading
+
+    entered, release = threading.Event(), threading.Event()
+
+    class Slow(FakeClient):
+        def create(self, **kw):
+            entered.set()
+            release.wait(5)
+            return super().create(**kw)
+
+    client = Slow()
+    live = engine(tmp_path, "live", client=client, cap=0.00001)
+    first = threading.Thread(target=live.triage, args=("x",))
+    first.start()
+    assert entered.wait(5)
+    with pytest.raises(AllowanceExhausted):
+        live.triage("y")
+    release.set()
+    first.join()
+    assert len(client.calls) == 1 and live.budget.spent == pytest.approx((400 * 0.1 + 30 * 0.5) / 1e6)
+
+
+def test_a_failed_call_frees_its_reservation(tmp_path):
+    live = engine(tmp_path, "live", client=Rejected(), cap=0.00001)
+    for _ in range(2):
+        with pytest.raises(LLMError, match="PermissionError"):  # not AllowanceExhausted the second time
+            live.triage("x")
+    assert live.budget.spent == 0
+
+
+def test_a_billed_but_unusable_reply_is_counted(tmp_path):
+    class Garbled(FakeClient):
+        def create(self, **kw):
+            return NS(content=[NS(type="text", text='{"intent": "que')], usage=NS(input_tokens=1000, output_tokens=200))
+
+    live = engine(tmp_path, "live", client=Garbled())
+    with pytest.raises(LLMError):
+        live.triage("x")
+    assert live.budget.spent == pytest.approx((1000 * 0.1 + 200 * 0.5) / 1e6)
+
+
+def test_a_reply_cut_off_midway_is_counted(tmp_path):
+    class Cut(FakeStream):
+        def get_final_message(self):
+            raise ConnectionError()
+
+    class Client(FakeClient):
+        def stream(self, **kw):
+            return Cut(["Express costs ", "$14.95 [1]."])
+
+    live = engine(tmp_path, "live", client=Client())
+    with pytest.raises(LLMError):
+        list(live.stream_answer("express price?", HITS, "", []))
+    assert live.budget.spent > 0
+
+
+def test_the_budget_starts_from_what_was_already_spent_today():
+    sessions = MemorySessions()
+    Budget(1.0, sessions).add(0.4)
+    assert Budget(1.0, sessions).spent == pytest.approx(0.4)

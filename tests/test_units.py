@@ -151,3 +151,47 @@ def test_a_failed_slack_delivery_is_logged_without_the_url(code, caplog):
     http = httpx.Client(transport=httpx.MockTransport(lambda r: httpx.Response(code)))
     SlackClient("https://hooks.example/secret", http=http).deliver(payload())
     assert str(code) in caplog.text and "WARNING" in caplog.text and "secret" not in caplog.text
+
+
+@pytest.mark.parametrize("text", [
+    "Is there a basketball court near your store?", "Do you sell smoke grey desks?", "Will the desk set off my smoke detector?",
+    "Is this the worst chair for tall people?", "Can you give me a refund estimate?",
+])
+def test_harmless_uses_of_alarming_words_do_not_escalate(text):
+    assert rules.escalation_signals(text) == []
+
+
+@pytest.mark.parametrize("text,reason", [
+    ("I'll see you in court", "legal"), ("There is smoke coming out of the desk", "safety"), ("The desk set off my smoke detector", "safety"),
+    ("the smoke alarm went off because of your lamp", "safety"), ("the court will decide", "legal"), ("my desk is smoking", "safety"),
+    ("You are the worst company", "angry"), ("worst service I've ever had", "angry"), ("give me a refund now", "billing_dispute"),
+])
+def test_the_same_words_still_escalate_when_meant(text, reason):
+    assert reason in rules.escalation_signals(text)
+
+
+def test_a_bare_order_number_counts_only_when_asked_for():
+    assert rules.order_id("10482") is None and rules.order_id("it's 10482", bare=True) == "FW-10482"
+    assert rules.order_id("fw-10517 not 10482", bare=True) == "FW-10517" and rules.order_id("104821", bare=True) is None
+
+
+def test_slack_text_is_verbatim_so_typed_addresses_do_not_become_links():
+    def texts(node):
+        if isinstance(node, dict):
+            if node.get("type") == "mrkdwn":
+                yield node
+            for v in node.values():
+                yield from texts(v)
+        elif isinstance(node, list):
+            for v in node:
+                yield from texts(v)
+
+    found = list(texts(payload()))
+    assert len(found) > 5 and all(t["verbatim"] is True for t in found)
+
+
+def test_the_customers_own_figure_needs_one_from_the_source_beside_it():
+    sources = {1: "Monitor arm. The monitor arm fits screens up to 34 inches."}
+    question = "Does the monitor arm fit a 32 inch or a 40 inch screen?"
+    assert check_sentence("The monitor arm fits screens up to 34 inches, so 32 inch screens fit [1].", sources, question).ok
+    assert not check_sentence("The monitor arm fits screens up to 40 inches [1].", sources, question).ok

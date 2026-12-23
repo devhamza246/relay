@@ -55,7 +55,8 @@ flowchart TD
   serious that was not part of the handoff (safety, security, legal, billing), the ticket is raised and Slack is alerted again,
   once per reason. That second alert is not sent to the helpdesk ticket.
 - **Every turn is logged** (triage, retrieval, citations, tokens, cost, latency) and exportable for evals through a
-  token-protected endpoint, `GET /api/admin/export`. Conversations are deleted after 24 hours.
+  token-protected endpoint, `GET /api/admin/export`. Conversations are deleted 24 hours after the last message. A handoff posted to Slack is
+  a copy that stays in Slack.
 - **Retrieval** is adapted (copied and trimmed) from my Stacklight project; embeddings are `bge-small-en-v1.5` on the CPU.
 
 ## Helpdesk integration
@@ -187,13 +188,14 @@ The public demo **answers live up to a small daily cap and otherwise replays rec
 | Limit | Value |
 |---|---|
 | Spend, all visitors | $0.05 per UTC day (about 20 live answers) |
-| Live messages per visitor (by IP address, stored hashed) | 8 per UTC day |
+| Live messages per visitor (by IP address or IPv6 /64, stored as a keyed hash) | 8 per UTC day |
 
 The status line shows what is left. When either limit is reached, a new knowledge question gets a plain message saying the
 live allowance is used up and that the recorded examples still work. It does not count as a failed answer. Recordings,
 order lookups, tickets and keyword escalation keep working. **Escalation of new phrasing is much weaker then**, because
-triage falls back to the keyword rules (1 of 12 on the holdout). The spend cap is held in memory and checked before each
-call, so an API restart resets it and simultaneous requests can overshoot it slightly; visitor counts are in Redis. The
+triage falls back to the keyword rules (1 of 12 on the holdout). The likely cost of a call is reserved
+before it is made, so simultaneous requests can pass the cap by at most about one call. The day's total and the visitor
+counts are in Redis, so they survive an API restart but not a Redis restart (nothing is written to disk). The
 score and latency tables above come from the benchmark runs, not from public traffic.
 
 **Bring your own key.** A visitor can paste their own Anthropic key into the page. It is sent with each message in the
@@ -228,7 +230,7 @@ docker compose --env-file .env up -d --build --wait
 |---|---|
 | `RELAY_LLM_MODE=auto` + `ANTHROPIC_API_KEY` | Recordings first, live on a miss. `live` always calls the model. Both are capped by `RELAY_DAILY_SPEND_CAP_USD` (default $0.05; 0 allows no call) and `RELAY_VISITOR_LIVE_PER_DAY` (default 8; 0 means no per-visitor limit). |
 | `ZENDESK_SUBDOMAIN`, `ZENDESK_EMAIL`, `ZENDESK_API_TOKEN` | Optional. When all three are set, handoffs and ticket requests are created in that Zendesk account instead of the demo helpdesk. Unset on the public demo. |
-| `SLACK_WEBHOOK_URL` | Handoffs are posted to Slack (at most `RELAY_SLACK_MAX_PER_HOUR`). On a public demo, any visitor can trigger one. |
+| `SLACK_WEBHOOK_URL` | Handoffs are posted to Slack, at most `RELAY_SLACK_MAX_PER_HOUR` (20) in total and `RELAY_VISITOR_HANDOFFS_PER_DAY` (5) per visitor. On a public demo, any visitor can trigger one. |
 | `RELAY_ADMIN_TOKEN` | Enables the conversation export endpoint. |
 
 Embed the widget elsewhere with `<script src="https://your-host/widget.js" data-api="https://your-host" defer></script>`
@@ -239,9 +241,9 @@ Embed the widget elsewhere with `<script src="https://your-host/widget.js" data-
 ```bash
 docker run -d --rm --name relay-test-pg -e POSTGRES_PASSWORD=testadmin -p 127.0.0.1:55434:5432 \
   --tmpfs /var/lib/postgresql/data pgvector/pgvector:pg16
-pip install -e ".[dev]" "git+https://github.com/devhamza246/gauge.git"
+pip install -c constraints.txt -e ".[dev]" "git+https://github.com/devhamza246/gauge.git"
 python -m playwright install chromium   # for the browser tests in tests/test_ui.py
-pytest -q
+pytest -q                              # set RELAY_TEST_REDIS_URL to also test the Redis half
 RELAY_ADMIN_DATABASE_URL=postgresql://postgres:testadmin@127.0.0.1:55434/postgres RELAY_APP_DB_PASSWORD=dev python -m app.bootstrap
 export RELAY_DATABASE_URL=postgresql://relay_app:dev@127.0.0.1:55434/postgres
 python -m eval.runner --engine rules                       # add --suite holdout for the holdout set

@@ -40,3 +40,33 @@ def test_ci_pushes_only_scanned_images_from_main():
     assert "ghcr.io/devhamza246/relay-${{ matrix.image }}:${{ github.sha }}" in ci
     assert "refs/heads/main" in ci[push - 300:]
     assert re.search(r"packages: write", ci)
+
+
+def test_ci_pushes_images_only_after_the_tests_and_the_eval_gate_pass():
+    jobs = yaml.safe_load((ROOT / ".github/workflows/ci.yml").read_text())["jobs"]
+    assert set(jobs["images"]["needs"]) == {"tests", "eval-gate"}
+
+
+def test_image_and_ci_install_the_pinned_versions():
+    pins = [line for line in (ROOT / "constraints.txt").read_text().splitlines() if line and not line.startswith("#")]
+    assert pins and all(re.fullmatch(r"[a-z0-9.-]+==[\w.]+", p) for p in pins)
+    assert "-c constraints.txt" in (ROOT / "Dockerfile").read_text()
+    ci = (ROOT / ".github/workflows/ci.yml").read_text()
+    assert ci.count("-c constraints.txt") == 2
+
+
+def test_deploy_script_records_what_is_running():
+    sh = (ROOT / "scripts/deploy-server.sh").read_text()
+    assert ".image.env" in sh and ".image.env" in (ROOT / ".gitignore").read_text()
+    assert sh.index("--no-build --wait") < sh.index("> .image.env")  # only after the new containers are healthy
+
+
+def test_every_setting_compose_passes_is_documented():
+    passed = set(re.findall(r"\$\{(RELAY_\w+|SLACK_\w+|ZENDESK_\w+|ANTHROPIC_\w+)", (ROOT / "docker-compose.yml").read_text()))
+    documented = set(re.findall(r"^#? ?([A-Z_]+)=", (ROOT / ".env.example").read_text(), re.M))
+    assert passed - documented - {"RELAY_IMAGE_TAG"} == set()  # the tag is set by scripts/deploy-server.sh
+
+
+def test_every_numeric_limit_in_config_can_be_set_through_compose():
+    limits = set(re.findall(r'_env\("(RELAY_\w+(?:PER_DAY|PER_HOUR|PER_MIN|HOURS|TURNS))"', (ROOT / "app/config.py").read_text()))
+    assert limits and all(name in (ROOT / "docker-compose.yml").read_text() for name in limits)

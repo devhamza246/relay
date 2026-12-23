@@ -2,11 +2,11 @@ FROM python:3.12-slim
 
 ENV PYTHONUNBUFFERED=1 PIP_NO_CACHE_DIR=1 FASTEMBED_CACHE_PATH=/opt/models RELAY_CASSETTE=/app/eval/cassette.jsonl
 WORKDIR /app
-COPY pyproject.toml README.md ./
+COPY pyproject.toml README.md constraints.txt ./
 COPY app ./app
 COPY eval ./eval
 COPY scripts ./scripts
-RUN pip install . \
+RUN pip install -c constraints.txt . \
  && python -c "from app.embed import Embedder; Embedder('BAAI/bge-small-en-v1.5').query('download the model at build time')" \
  && chmod -R a+rX /opt/models \
  && useradd --create-home --uid 10004 relay

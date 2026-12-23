@@ -62,7 +62,10 @@ def check_sentence(sentence: str, sources: dict[int, str], question: str = "") -
     if any(n not in sources for n in cited):
         return Verdict(False, "cites a source that was not retrieved", cited)
     source_text = " ".join(sources[n] for n in cited)
-    invented = numbers(body) - numbers(source_text) - numbers(question)
+    figures, known = numbers(body), numbers(source_text)
+    # The customer's own figure may be repeated next to one from the source ("up to 34 inches, so 32 fits"), but never alone:
+    # "the window is 90 days" must not be confirmed just because the customer said 90.
+    invented = figures - known - (numbers(question) if figures & known else set())
     if invented:
         return Verdict(False, f"figure not in the cited source: {', '.join(sorted(invented))}", cited)
     words = set(terms(MARKER.sub(" ", body)))

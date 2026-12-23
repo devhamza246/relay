@@ -1,9 +1,10 @@
 """HTTP API. Chat replies stream as Server-Sent Events over POST."""
 from __future__ import annotations
 
+import asyncio
+import ipaddress
 import json
 import logging
-import queue
 import re
 import secrets
 import threading
@@ -54,10 +55,24 @@ class NewSession(BaseModel):
 
 class NewMessage(BaseModel):
     text: str = Field(min_length=1, max_length=4000)
+    # Chosen by the browser and repeated on "Try again", so a retry of a message that did arrive is not acted on twice.
+    message_id: str = Field(default="", max_length=64)
+
+
+def visitor_of(address: str) -> str:
+    """Who to count. One IPv6 customer usually has a whole /64, so counting single addresses would limit nobody."""
+    try:
+        ip = ipaddress.ip_address(address.strip())
+    except ValueError:
+        return address
+    if ip.version == 4:
+        return str(ip)
+    return str(ip.ipv4_mapped or ipaddress.ip_network((int(ip), 64), strict=False))
 
 
 def client_ip(request: Request) -> str:
-    return request.headers.get("cf-connecting-ip") or request.headers.get("x-real-ip") or (request.client.host if request.client else "?")
+    return visitor_of(request.headers.get("cf-connecting-ip") or request.headers.get("x-real-ip")
+                      or (request.client.host if request.client else "?"))
 
 
 def sse(event: dict) -> str:
@@ -70,8 +85,9 @@ def create_app(settings: Settings | None = None, machine: Machine | None = None,
         pool = make_pool(s.database_url)
         embedder = Embedder(s.embed_model)
         embedder.query("warm up")  # load the model before the first customer
-        engines, _ = build_engines(s)
-        machine = Machine(s, Store(pool), RedisSessions(s.redis_url), Retriever(pool, embedder), engines,
+        redis_sessions = RedisSessions(s.redis_url, secret=s.database_url)  # keyed with a secret this process already holds
+        engines, _ = build_engines(s, redis_sessions)
+        machine = Machine(s, Store(pool), redis_sessions, Retriever(pool, embedder), engines,
                           SlackClient(s.slack_webhook_url, s.slack_max_per_hour), build_helpdesk(s))
     visitor_slack = visitor_slack or VisitorSlack()
     app = FastAPI(title="Relay", version=__version__)
@@ -88,28 +104,41 @@ def create_app(settings: Settings | None = None, machine: Machine | None = None,
         except ValueError:
             raise HTTPException(404, "unknown conversation") from None
         state = sessions.load(sid)
-        if state is None:
+        if state is None or store.conversation(sid) is None:  # the retention job may have deleted it
             raise HTTPException(404, "unknown or expired conversation")
         return state
 
-    def stream_turn(sid: str, text: str, visitor: str, key: str):
-        """The turn runs in its own thread, so a handoff still completes if the browser disconnects mid-reply."""
-        events: queue.Queue = queue.Queue()
+    slots = threading.BoundedSemaphore(s.max_concurrent_turns)
+
+    async def stream_turn(sid: str, text: str, visitor: str, key: str, message_id: str):
+        """The turn runs in its own thread, so a handoff still completes if the browser disconnects mid-reply. Waiting for it
+        holds no thread: slow chats must not use up the ones that serve every other request."""
+        if not slots.acquire(blocking=False):
+            yield sse({"type": "error", "text": "A lot of people are chatting right now. Please try again in a moment."})
+            return
+        loop, events = asyncio.get_running_loop(), asyncio.Queue()
+
+        def put(event: dict | None) -> None:
+            try:
+                loop.call_soon_threadsafe(events.put_nowait, event)
+            except RuntimeError:  # the server is shutting down: nobody is listening, but the turn still finishes
+                pass
 
         def work() -> None:
             try:
-                for event in machine.handle(sid, text, visitor, key):
-                    events.put(event)
+                for event in machine.handle(sid, text, visitor, key, message_id):
+                    put(event)
             except Busy:
-                events.put({"type": "error", "text": "Still answering your previous message. Please wait a moment."})
+                put({"type": "error", "text": "Still answering your previous message. Please wait a moment."})
             except Exception:
                 log.exception("turn failed")
-                events.put({"type": "error", "text": "Something went wrong on our side. Please try again."})
+                put({"type": "error", "text": "Something went wrong on our side. Please try again."})
             finally:
-                events.put(None)
+                slots.release()
+                put(None)
 
         threading.Thread(target=work, daemon=True).start()
-        while (event := events.get()) is not None:
+        while (event := await events.get()) is not None:
             yield sse(event)
 
     @app.get("/healthz")
@@ -155,7 +184,7 @@ def create_app(settings: Settings | None = None, machine: Machine | None = None,
         limit(request, "message", s.rate_limit_per_min)
         key = own_key(request)
         state = session(sid)
-        text = body.text.strip()
+        text = body.text.replace("\x00", "").strip()  # Postgres cannot store NUL
         if not text:
             raise HTTPException(422, "empty message")
         if len(text) > s.max_message_chars:
@@ -163,7 +192,7 @@ def create_app(settings: Settings | None = None, machine: Machine | None = None,
         if state["turns"] >= s.max_messages_per_conversation:
             raise HTTPException(429, "This demo conversation is full. Please start a new one.")
 
-        return StreamingResponse(stream_turn(sid, text, client_ip(request), key), media_type="text/event-stream",
+        return StreamingResponse(stream_turn(sid, text, client_ip(request), key, body.message_id), media_type="text/event-stream",
                                  headers={"Cache-Control": "no-cache, no-transform", "X-Accel-Buffering": "no"})
 
     @app.post("/api/slack-test")

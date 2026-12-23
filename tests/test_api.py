@@ -249,3 +249,65 @@ def test_session_exposes_zendesk_shaped_helpdesk_tickets(client):
     assert t["priority"] == "high" and t["tags"] == ["relay", "billing_dispute"] and t["requester"]["email"] == "maya.chen@example.com"
     assert t["comments"][0]["body"] and t["sync"]["status"] == "created"
     assert client.get("/api/status").json()["helpdesk"] == "demo"
+
+
+def test_null_characters_are_dropped(client):
+    sid = client.post("/api/sessions", json={}).json()["session_id"]
+    assert events(client.post(f"/api/sessions/{sid}/messages", json={"text": "hel\x00lo"}))[-1]["outcome"] == "smalltalk"
+
+
+def test_a_retried_message_does_not_open_a_second_ticket(client):
+    sid = client.post("/api/sessions", json={}).json()["session_id"]
+    body = {"text": "please open a ticket", "message_id": "abc-123"}
+    first, second = (events(client.post(f"/api/sessions/{sid}/messages", json=body))[-1] for _ in range(2))
+    assert first["ticket"] == second["ticket"] and len(client.get(f"/api/sessions/{sid}").json()["tickets"]) == 1
+
+
+def test_many_slow_chats_do_not_block_the_rest_of_the_api(make_machine):
+    """Over a real server: open chats must not hold the threads that every other request needs."""
+    import socket
+    import threading
+    import time
+
+    import httpx
+    import uvicorn
+
+    from app.llm import RuleEngine
+
+    class Slow(RuleEngine):
+        def triage(self, message):
+            time.sleep(2.5)
+            return super().triage(message)
+
+    machine = make_machine({"rules": Slow()}, llm_mode="rules", rate_limit_per_min=0, max_concurrent_turns=42)
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        port = s.getsockname()[1]
+    server = uvicorn.Server(uvicorn.Config(create_app(machine.s, machine), port=port, log_level="error"))
+    threading.Thread(target=server.run, daemon=True).start()
+    http = httpx.Client(base_url=f"http://127.0.0.1:{port}", timeout=30, trust_env=False)
+    while not server.started:
+        time.sleep(0.05)
+    try:
+        sids = [http.post("/api/sessions", json={}).json()["session_id"] for _ in range(45)]
+        replies = []
+        chats = [threading.Thread(target=lambda sid=sid: replies.append(events(http.post(f"/api/sessions/{sid}/messages", json={"text": "hi"}))[-1]))
+                 for sid in sids]
+        for t in chats:
+            t.start()
+        time.sleep(1)
+        start = time.perf_counter()
+        assert http.get("/healthz").status_code == 200
+        assert time.perf_counter() - start < 1
+        for t in chats:
+            t.join()
+        assert sorted(r["type"] for r in replies) == ["done"] * 42 + ["error"] * 3  # over the limit: told to retry, not queued
+    finally:
+        server.should_exit = True
+
+
+def test_a_deleted_conversation_is_gone_even_if_its_session_is_still_cached(client, database_url):
+    sid = client.post("/api/sessions", json={}).json()["session_id"]
+    with psycopg.connect(database_url) as conn:
+        conn.execute("DELETE FROM conversations WHERE id = %s", (sid,))
+    assert client.post(f"/api/sessions/{sid}/messages", json={"text": "hello"}).status_code == 404

@@ -30,6 +30,7 @@ DONE = {"type": "done", "text": "A billing problem needs a person. Your ticket i
 
 class Stub(SimpleHTTPRequestHandler):
     behaviour: dict = {}
+    sent: list = []
 
     def log_message(self, *args):
         pass
@@ -54,7 +55,9 @@ class Stub(SimpleHTTPRequestHandler):
         return super().do_GET()
 
     def do_POST(self):
-        self.rfile.read(int(self.headers.get("Content-Length", 0)))
+        body = self.rfile.read(int(self.headers.get("Content-Length", 0)))
+        if self.path.endswith("/messages"):
+            Stub.sent.append(json.loads(body))
         if self.path == "/api/slack-test":
             time.sleep(self.behaviour.get("slack_delay", 0))
             Stub.slack_header = self.headers.get("X-Slack-Webhook")
@@ -485,3 +488,31 @@ def test_phone_result_is_reached_without_sideways_scroll(open_page):
     expect(page.locator("#slack-state")).to_have_attribute("data-status", "sent")
     page.wait_for_function("(() => { const r = document.getElementById('slack-state').getBoundingClientRect(); return r.top >= 0 && r.bottom <= innerHeight })()")
     assert page.evaluate("document.documentElement.scrollWidth") <= 375
+
+
+def test_a_retry_is_recognisable_as_the_same_message(open_page):
+    page = open_page(message_fails=1)
+    Stub.sent.clear()
+    page.get_by_role("button", name="Billing dispute").click()
+    page.locator(".msg.error .retry").click()
+    expect(page.locator(".msg.bot").last).to_contain_text("FWT-1001")
+    first, second = Stub.sent
+    assert first["message_id"] and first["message_id"] == second["message_id"]
+
+
+def test_escape_closes_the_chat_and_returns_focus(open_page):
+    page = open_page()
+    page.locator(".launch").click()
+    page.locator(".panel input").press("Escape")
+    expect(page.locator(".panel")).to_be_hidden()
+    expect(page.locator(".launch")).to_be_focused()
+
+
+def test_the_message_box_does_not_make_phones_zoom_in(open_page):
+    page = open_page()
+    page.locator(".launch").click()
+    assert page.locator(".panel input").evaluate("e => parseFloat(getComputedStyle(e).fontSize)") >= 16
+
+
+def test_the_notice_says_handoffs_are_kept_in_slack(open_page):
+    expect(open_page().locator(".notice")).to_contain_text("Slack")

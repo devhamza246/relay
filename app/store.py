@@ -100,10 +100,18 @@ class Store:
     # -- evaluation export and retention -------------------------------------------------------------------------
     def export(self, limit: int = 200) -> list[dict]:
         convs = self._all("SELECT id::text, engine, state, created_at::text FROM conversations ORDER BY created_at DESC LIMIT %s", (limit,))
-        return [{**c, "messages": self.messages(c["id"]),
-                 "handoffs": [{"reason": h["reason"], "delivery": h["delivery"]} for h in self.handoffs(c["id"])]} for c in convs]
+        ids, found = [c["id"] for c in convs], {c["id"]: {**c, "messages": [], "handoffs": []} for c in convs}
+        for m in self._all("SELECT conversation_id::text AS conv, role, text, meta, created_at::text FROM messages "
+                           "WHERE conversation_id = ANY(%s::uuid[]) ORDER BY id", (ids,)):
+            found[m.pop("conv")]["messages"].append(m)
+        for h in self._all("SELECT conversation_id::text AS conv, reason, delivery FROM handoffs "
+                           "WHERE conversation_id = ANY(%s::uuid[]) ORDER BY id", (ids,)):
+            found[h.pop("conv")]["handoffs"].append(h)
+        return list(found.values())
 
     def purge(self, older_than_hours: int) -> int:
+        """Deletes conversations whose last message (or start, if nothing was said) is older than this."""
         with self.pool.connection() as conn:
-            return conn.execute("DELETE FROM conversations WHERE created_at < now() - make_interval(hours => %s)",
-                                (older_than_hours,)).rowcount
+            return conn.execute("DELETE FROM conversations c WHERE created_at < now() - make_interval(hours => %s) AND NOT EXISTS ("
+                                "SELECT 1 FROM messages m WHERE m.conversation_id = c.id AND m.created_at >= now() - make_interval(hours => %s))",
+                                (older_than_hours, older_than_hours)).rowcount

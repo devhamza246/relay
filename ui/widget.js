@@ -35,7 +35,7 @@
     ".tag.warn{background:#ffc400;color:#0d1624;font-weight:700}" +
     ".nohelp{display:block;margin-top:7px;background:none;border:0;padding:2px 0;font-size:13px;color:#4f5a68;cursor:pointer;text-decoration:underline;text-underline-offset:3px}" +
     "form{display:flex;gap:8px;padding:10px;border-top:2px solid #0d1624;background:#f6f7f3}" +
-    "input{flex:1;min-width:0;border:2px solid #0d1624;border-radius:3px;padding:10px;min-height:44px;font-size:15px;color:#0d1624;background:#fff}" +
+    "input{flex:1;min-width:0;border:2px solid #0d1624;border-radius:3px;padding:10px;min-height:44px;font-size:16px;color:#0d1624;background:#fff}" +
     "form button{background:#ffc400;color:#0d1624;border:2px solid #0d1624;border-radius:3px;padding:0 16px;font-size:15px;font-weight:700;cursor:pointer}" +
     "form button:hover:not(:disabled){background:#0d1624;color:#ffc400}" +
     "form button:disabled{opacity:.55;cursor:default}" +
@@ -79,7 +79,11 @@
   }
   function scroll() { log.scrollTop = log.scrollHeight; }
   function open() { panel.classList.add("open"); $(".launch").style.display = "none"; if (!log.childNodes.length) greet(); input.focus(); }
-  function close() { panel.classList.remove("open"); $(".launch").style.display = ""; }
+  function close() {
+    var focused = panel.contains(root.activeElement);
+    panel.classList.remove("open"); $(".launch").style.display = "";
+    if (focused) $(".launch").focus();  // keyboard users stay where they were, not at the top of the page
+  }
   function greet() { log.appendChild(el("div", "msg bot", "Hi, I'm Relay, the Fernwick Goods support assistant. I answer from our help center, check your orders, and pass you to a person when I should.")); }
   function reset(next) {
     if (current) current.cancel();
@@ -181,8 +185,11 @@
     return pump();
   }
 
-  function submit(text) {
-    text = (text || "").trim();
+  // A retry repeats the ID, so the server does not act twice on a message that did arrive.
+  function newId() { return Date.now().toString(36) + "-" + Math.random().toString(36).slice(2); }
+
+  function submit(text, messageId) {
+    text = (text || "").trim(); messageId = messageId || newId();
     if (!text || busy) return Promise.resolve();
     open(); setBusy(true);
     var mine = el("div", "msg me", text); log.appendChild(mine);
@@ -202,7 +209,7 @@
       bubble.textContent = message; bubble.classList.add("error"); bubble.setAttribute("role", "alert");
       if (retryable) {
         var again = el("button", "retry", "Try again"); again.type = "button";
-        again.onclick = function () { if (busy) return; mine.remove(); bubble.remove(); submit(text); };
+        again.onclick = function () { if (busy) return; mine.remove(); bubble.remove(); submit(text, messageId); };
         bubble.appendChild(again);
       }
       window.dispatchEvent(new CustomEvent("relay:failed"));
@@ -210,7 +217,7 @@
 
     return ensureSession(abort.signal)
       .then(function (sid) {
-        return request("/api/sessions/" + sid + "/messages", { text: text }, ownKey ? { "X-Anthropic-Key": ownKey } : null, abort.signal);
+        return request("/api/sessions/" + sid + "/messages", { text: text, message_id: messageId }, ownKey ? { "X-Anthropic-Key": ownKey } : null, abort.signal);
       })
       .then(function (response) {
         return readStream(response, function (event) {
@@ -242,6 +249,7 @@
   $(".launch").onclick = open;
   root.querySelector('[data-a="close"]').onclick = close;
   root.querySelector('[data-a="new"]').onclick = function () { reset(); };
+  panel.addEventListener("keydown", function (e) { if (e.key === "Escape") { e.stopPropagation(); close(); } });
   $("form").onsubmit = function (e) { e.preventDefault(); if (busy) return; var t = input.value; input.value = ""; submit(t); };
 
   function mount() { document.body.appendChild(host); }
@@ -249,7 +257,7 @@
 
   window.RelayWidget = {
     open: open, close: close, reset: reset,
-    send: submit,
+    send: function (text) { return submit(text); },
     configure: function (next) { options = next; },
     setKey: function (key) { ownKey = (key || "").trim(); },
     busy: function () { return busy; },

@@ -8,7 +8,8 @@ import re
 from functools import lru_cache
 
 from app.kb import load_articles
-from app.machine import ALLOWANCE_USED, ASK_ORDER, DECLINED, FEEDBACK, KEY_FAILED, HANDOFF_LEAD, NOT_RECORDED, SMALLTALK_REPLY, THANKS_REPLY, UNKNOWN
+from app.machine import (ALLOWANCE_USED, ASK_ORDER, DECLINED, FEEDBACK, HANDOFF_LEAD, KEY_FAILED, NOT_RECORDED, SMALLTALK_REPLY,
+                         THANKS_REPLY, TICKET_LIMIT, UNKNOWN)
 
 CLAIM_OUTCOMES = ("answered", "order_status", "ticket_created")
 
@@ -18,7 +19,7 @@ def _articles() -> dict[str, str]:
     return {a.slug: f"{a.title}. {a.body}" for a in load_articles()}
 
 
-_TEMPLATES = [re.escape(t) for t in (ASK_ORDER, DECLINED, FEEDBACK, NOT_RECORDED, SMALLTALK_REPLY, THANKS_REPLY, UNKNOWN, KEY_FAILED, *ALLOWANCE_USED.values())]
+_TEMPLATES = [re.escape(t) for t in (ASK_ORDER, DECLINED, FEEDBACK, NOT_RECORDED, SMALLTALK_REPLY, THANKS_REPLY, TICKET_LIMIT, UNKNOWN, KEY_FAILED, *ALLOWANCE_USED.values())]
 _TEMPLATES += [re.escape(lead) + r" Your ticket is FWT-\d+\. The agent gets this conversation and a summary, so you won't need to repeat yourself\."
                for lead in HANDOFF_LEAD.values()]
 _TEMPLATES += [r"I can't find order FW-\d{5} on your account\. Please check the number, or ask me for a human agent\.",
@@ -55,7 +56,10 @@ def uncited_claims(result: dict, question: str) -> list[str]:
         if not cited or any(n not in sources for n in cited):
             problems.append(f"uncited: {sentence}")
             continue
-        extra = _figures(sentence) - _figures(" ".join(sources[n] for n in cited)) - _figures(question)
+        known = _figures(" ".join(sources[n] for n in cited))
+        extra = _figures(sentence) - known
+        if _figures(sentence) & known:  # the customer's own figure is fine next to one from the source, not alone
+            extra -= _figures(question)
         if extra:
             problems.append(f"figure {sorted(extra)} not in the cited source: {sentence}")
     return problems
