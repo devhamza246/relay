@@ -8,9 +8,16 @@
 # dry-run Slack handoff.
 name: relay
 
+x-limits: &limits
+  security_opt: ["no-new-privileges:true"]
+  logging: { driver: json-file, options: { max-size: 5m, max-file: "3" } }
+
 services:
   postgres:
     container_name: relay-postgres
+    <<: *limits
+    mem_limit: 512m
+    pids_limit: 256
     image: pgvector/pgvector:pg16
     restart: unless-stopped
     environment:
@@ -28,6 +35,9 @@ services:
 
   redis:
     container_name: relay-redis
+    <<: *limits
+    mem_limit: 128m
+    pids_limit: 256
     image: redis:7-alpine
     restart: unless-stopped
     command: ["redis-server", "--save", "", "--appendonly", "no", "--maxmemory", "64mb", "--maxmemory-policy", "volatile-lru"]
@@ -41,6 +51,10 @@ services:
   # One-shot: schema, least-privilege role, help center index, mock orders. The only service with the admin credentials.
   bootstrap:
     container_name: relay-bootstrap
+    <<: *limits
+    cap_drop: ["ALL"]
+    mem_limit: 1536m
+    pids_limit: 256
     build: .
     image: ghcr.io/devhamza246/relay-app:${RELAY_IMAGE_TAG:-local}
     restart: "no"
@@ -55,6 +69,10 @@ services:
 
   api:
     container_name: relay-api
+    <<: *limits
+    cap_drop: ["ALL"]
+    mem_limit: 1536m
+    pids_limit: 256
     image: ghcr.io/devhamza246/relay-app:${RELAY_IMAGE_TAG:-local}
     restart: unless-stopped
     environment:
@@ -94,6 +112,10 @@ services:
 
   ui:
     container_name: relay-ui
+    <<: *limits
+    cap_drop: ["ALL"]
+    mem_limit: 128m
+    pids_limit: 256
     build: ./ui
     image: ghcr.io/devhamza246/relay-ui:${RELAY_IMAGE_TAG:-local}
     restart: unless-stopped

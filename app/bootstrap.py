@@ -47,6 +47,10 @@ CREATE TABLE IF NOT EXISTS handoffs (
   ticket_id bigint NOT NULL REFERENCES tickets ON DELETE CASCADE, reason text NOT NULL, summary jsonb NOT NULL,
   payload jsonb NOT NULL, delivery text NOT NULL DEFAULT 'pending', delivery_detail text NOT NULL DEFAULT '',
   created_at timestamptz NOT NULL DEFAULT now());
+CREATE INDEX IF NOT EXISTS conversations_created ON conversations (created_at);
+CREATE INDEX IF NOT EXISTS tickets_conv ON tickets (conversation_id, id);
+CREATE INDEX IF NOT EXISTS handoffs_conv ON handoffs (conversation_id, id);
+CREATE INDEX IF NOT EXISTS handoffs_ticket ON handoffs (ticket_id);
 """
 
 READ_ONLY = ("kb_articles", "kb_chunks", "kb_meta", "customers", "orders")

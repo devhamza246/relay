@@ -313,3 +313,12 @@ def test_success_clears_an_earlier_failed_answer(machine):
 def test_unhelpful_answers_in_a_row_still_reach_a_person(machine):
     _, results = talk(machine, "How much does express delivery cost?", "That didn't help", "How much does express delivery cost?", "That didn't help")
     assert results[-1]["outcome"] == "escalated"
+
+
+def test_lookups_and_retention_deletes_are_indexed(machine, database_url):
+    with psycopg.connect(database_url) as conn:
+        rows = conn.execute("SELECT tablename || ' ' || indexdef FROM pg_indexes WHERE schemaname = 'public'").fetchall()
+    found = " ".join(r[0] for r in rows)
+    for column in ("tickets USING btree (conversation_id", "handoffs USING btree (conversation_id", "handoffs USING btree (ticket_id",
+                   "conversations USING btree (created_at"):
+        assert column in found

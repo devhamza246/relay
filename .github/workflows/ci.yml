@@ -92,11 +92,35 @@ jobs:
           baseline: eval/gauge-recorded-baseline.json
           extra-requirements: "-e ."
 
-  # Builds both images (the only place CI exercises the Dockerfiles), scans them, and on main pushes the scanned
+  # The whole compose stack, with its container limits, starts healthy and answers one chat message.
+  stack:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - name: Use Docker Hub mirror for base images
+        run: |
+          sudo mkdir -p /etc/docker
+          echo '{"registry-mirrors": ["https://mirror.gcr.io"]}' | sudo tee /etc/docker/daemon.json
+          sudo systemctl restart docker
+      - name: Start the stack
+        run: |
+          printf 'RELAY_ADMIN_DB_PASSWORD=ci-admin\nRELAY_APP_DB_PASSWORD=ci-app\n' > .env
+          docker network create ingress_default
+          docker compose --env-file .env up -d --build --wait
+      - name: Ask one question through the UI container
+        run: |
+          sid=$(curl -fsS -X POST localhost:8817/api/sessions -H 'Content-Type: application/json' -d '{"engine": "rules"}' | jq -r .session_id)
+          curl -fsS -X POST "localhost:8817/api/sessions/$sid/messages" -H 'Content-Type: application/json' \
+            -d '{"text": "How much does express delivery cost?"}' | tee /dev/stderr | grep -q '"outcome": "answered"'
+      - if: always()
+        run: docker compose --env-file .env ps -a; docker stats --no-stream; docker compose --env-file .env logs --tail 40
+
+  # Builds both images, scans them, and on main pushes the scanned
   # image tagged with the commit SHA. scripts/deploy-server.sh pulls that exact tag instead of building on the server.
   images:
     name: Image (build, Trivy, ${{ matrix.image }})
-    needs: [tests, eval-gate]  # a commit that fails them never gets a deployable image
+    needs: [tests, eval-gate, stack]  # a commit that fails them never gets a deployable image
     runs-on: ubuntu-latest
     timeout-minutes: 30
     permissions:

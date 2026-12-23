@@ -44,7 +44,7 @@ def test_ci_pushes_only_scanned_images_from_main():
 
 def test_ci_pushes_images_only_after_the_tests_and_the_eval_gate_pass():
     jobs = yaml.safe_load((ROOT / ".github/workflows/ci.yml").read_text())["jobs"]
-    assert set(jobs["images"]["needs"]) == {"tests", "eval-gate"}
+    assert set(jobs["images"]["needs"]) == {"tests", "eval-gate", "stack"}
 
 
 def test_image_and_ci_install_the_pinned_versions():
@@ -70,3 +70,12 @@ def test_every_setting_compose_passes_is_documented():
 def test_every_numeric_limit_in_config_can_be_set_through_compose():
     limits = set(re.findall(r'_env\("(RELAY_\w+(?:PER_DAY|PER_HOUR|PER_MIN|HOURS|TURNS))"', (ROOT / "app/config.py").read_text()))
     assert limits and all(name in (ROOT / "docker-compose.yml").read_text() for name in limits)
+
+
+def test_every_container_is_limited():
+    for name, service in compose()["services"].items():
+        assert service["security_opt"] == ["no-new-privileges:true"], name
+        assert service["mem_limit"] and service["pids_limit"], name
+        assert service["logging"]["options"]["max-size"], name
+    for name in ("bootstrap", "api", "ui"):  # postgres and redis start as root to fix file ownership, then drop it
+        assert compose()["services"][name]["cap_drop"] == ["ALL"], name
