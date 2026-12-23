@@ -6,6 +6,8 @@ import re
 
 # Highest priority first: used to pick the headline reason when several match.
 ESCALATION_REASONS = ("safety", "security", "legal", "billing_dispute", "angry", "human_request", "repeat_failure")
+# Worth a new alert when they first come up after the conversation was already handed over.
+SERIOUS_REASONS = ("safety", "security", "legal", "billing_dispute")
 
 
 def _rx(*patterns: str) -> re.Pattern:

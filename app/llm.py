@@ -8,6 +8,7 @@ from __future__ import annotations
 import copy
 import hashlib
 import json
+import logging
 import re
 import threading
 import time
@@ -20,6 +21,7 @@ from . import prompts, rules
 from .config import Settings
 from .retrieval import Hit, terms
 
+log = logging.getLogger("relay")
 PRICING = {"claude-haiku-5-5": (0.10, 0.50), "claude-sonnet-5-5": (2.00, 10.00)}  # USD per million tokens (input, output)
 
 
@@ -198,7 +200,11 @@ class ModelEngine:
         return own
 
     def _failure(self, role: str, exc: Exception) -> LLMError:
-        return (OwnKeyError if self.own_key else LLMError)(f"{role} call failed: {type(exc).__name__}")
+        """Only the kind of error is kept: the provider's message can quote the key."""
+        if self.own_key:  # the visitor's problem, not a fault of this service
+            return OwnKeyError(f"{role} call failed: {type(exc).__name__}")
+        log.warning("model call failed: role=%s error=%s status=%s", role, type(exc).__name__, getattr(exc, "status_code", None))
+        return LLMError(f"{role} call failed: {type(exc).__name__}")
 
     def _anthropic(self):
         if self.own_key:

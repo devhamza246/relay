@@ -23,7 +23,8 @@ _TEMPLATES += [re.escape(lead) + r" Your ticket is FWT-\d+\. The agent gets this
                for lead in HANDOFF_LEAD.values()]
 _TEMPLATES += [r"I can't find order FW-\d{5} on your account\. Please check the number, or ask me for a human agent\.",
                r"I couldn't produce an answer just now\. Would you like me to pass this to a human support agent\?",
-               r"A human agent has this conversation under ticket FWT-\d+\. I've added your message to it\."]
+               r"A human agent has this conversation under ticket FWT-\d+\. I've added your message to it\.",
+               r"(?:Your safety comes first: if anyone is in danger, contact your local emergency services\. )?I've marked ticket FWT-\d+ as urgent and added your message to it\."]
 _TEMPLATE_RX = re.compile("|".join(f"(?:{t})" for t in _TEMPLATES))
 
 

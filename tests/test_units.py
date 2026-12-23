@@ -108,3 +108,46 @@ def test_slack_hourly_cap():
     client = SlackClient("https://hooks.example/x", max_per_hour=1, http=http)
     assert client.deliver(payload())[0] == "sent"
     assert client.deliver(payload())[0] == "throttled"
+
+
+CARD = "4111 1111 1111 1111"
+
+
+@pytest.mark.parametrize("text", [
+    f"card {CARD} 12/27", f"card {CARD} 123", f"card {CARD} 12 27 123", "4111111111111111 123", "4111111111111111123",
+    "4111.1111.1111.1111", "4111  1111  1111  1111", "4111-1111-1111-1111", "4111\u00a01111\u00a01111\u00a01111", "4111\n1111\n1111\n1111",
+    f"order 10482 {CARD}", "Amex 3782 822463 10005 1234", f"{CARD} {CARD}",
+])
+def test_cards_are_masked_whatever_is_typed_around_them(text):
+    digits = "".join(c for c in redact(text) if c.isdigit())
+    assert "removed]" in redact(text) and "411111111111" not in digits and "378282246310" not in digits
+
+
+@pytest.mark.parametrize("text", [
+    "order 1234567890123", "tracking 9400 1000 0000 0000 0000 01", "call me on 0300 1234567", "orders 10482 10517 10533 10560",
+])
+def test_ordinary_numbers_are_kept(text):
+    assert redact(text) == text
+
+
+@pytest.mark.parametrize("text,secret", [
+    ("cvv 123", "123"), ("my pin 1234", "1234"), ("the CVC code is 987", "987"), ("password hunter2", "hunter2"),
+    ("password is swordfish", "swordfish"), ("password: not", ": not"), ("my PIN number: 4321", "4321"),
+])
+def test_secrets_are_masked_with_or_without_a_separator(text, secret):
+    assert secret not in redact(text) and "[removed]" in redact(text)
+
+
+@pytest.mark.parametrize("text", [
+    "my password is not working", "my password is wrong", "I forgot my password 3 times", "How do I reset my password?",
+    "is the pin on the chair leg 12 mm wide?",
+])
+def test_ordinary_sentences_about_passwords_are_kept(text):
+    assert redact(text) == text
+
+
+@pytest.mark.parametrize("code", [404, 500])
+def test_a_failed_slack_delivery_is_logged_without_the_url(code, caplog):
+    http = httpx.Client(transport=httpx.MockTransport(lambda r: httpx.Response(code)))
+    SlackClient("https://hooks.example/secret", http=http).deliver(payload())
+    assert str(code) in caplog.text and "WARNING" in caplog.text and "secret" not in caplog.text

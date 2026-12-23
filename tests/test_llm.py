@@ -121,3 +121,28 @@ def test_auto_engines_depend_on_the_key(tmp_path):
     path = str(tmp_path / "c.jsonl")
     assert Settings(llm_mode="auto", anthropic_key="k", cassette=path).engines == ["live", "rules"]
     assert Settings(llm_mode="auto", anthropic_key="", cassette=path).engines == ["recorded", "rules"]
+
+
+class Rejected:
+    messages = property(lambda self: self)
+
+    def create(self, **kw):
+        raise PermissionError("invalid x-api-key sk-ant-secret")
+
+    stream = create
+
+
+def test_model_failures_are_logged_without_the_provider_message(tmp_path, caplog):
+    live = engine(tmp_path, "live", client=Rejected())
+    for call in (lambda: live.triage("x"), lambda: list(live.stream_answer("x", HITS, "", []))):
+        caplog.clear()
+        with pytest.raises(LLMError):
+            call()
+        assert "PermissionError" in caplog.text and "WARNING" in caplog.text and "sk-ant" not in caplog.text
+
+
+def test_a_visitors_bad_key_is_not_logged_as_a_fault(tmp_path, caplog, monkeypatch):
+    monkeypatch.setattr(ModelEngine, "_make_client", lambda self, api_key="": Rejected())
+    with pytest.raises(LLMError):
+        engine(tmp_path, "auto").with_key("sk-ant-x").triage("x")
+    assert caplog.text == ""

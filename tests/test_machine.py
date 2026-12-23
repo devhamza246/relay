@@ -187,3 +187,49 @@ def test_slack_footer_names_the_helpdesk_ticket(make_machine):
     sid, [r] = talk(make_machine(helpdesk=RecordingHelpdesk()), "I was charged twice for order FW-10482.")
     payload = make_machine().store.handoffs(sid)[0]["payload"]
     assert f"Helpdesk: demo {r['ticket']}" in payload["blocks"][-1]["elements"][0]["text"]
+
+
+# --- after a handoff --------------------------------------------------------------------------------------------------
+class RecordingSlack:
+    mode = "webhook"
+
+    def __init__(self):
+        self.payloads = []
+
+    def deliver(self, payload):
+        self.payloads.append(payload)
+        return "sent", "ok"
+
+
+def test_danger_reported_after_a_handoff_alerts_again(make_machine):
+    slack = RecordingSlack()
+    machine = make_machine(slack=slack)
+    sid, [first, danger, again] = talk(machine, "Can I talk to a human", "My desk is on fire and I am hurt", "It is still on fire!")
+    assert first["outcome"] == "escalated" and danger["outcome"] == "with_human" and danger["reason"] == "safety"
+    assert "emergency services" in danger["text"] and first["ticket"] in danger["text"]
+    assert len(slack.payloads) == 2  # one per serious reason, not one per message
+    assert "Product safety" in slack.payloads[1]["text"] and first["ticket"] in slack.payloads[1]["text"] and "on fire" in str(slack.payloads[1])
+    [ticket] = machine.store.tickets(sid)  # the same ticket, raised
+    assert ticket["priority"] == "high" and ticket["body"].count("on fire") == 2 and "reason" not in again
+
+
+def test_model_triage_also_counts_after_a_handoff(make_machine):
+    slack = RecordingSlack()
+    machine = make_machine({"x": Scripted(intent="legal")}, slack=slack)
+    sid = machine.start(MAYA, "x")
+    machine.engines["x"].intent = "human_request"
+    machine.run(sid, "hello there")
+    machine.engines["x"].intent = "legal"
+    assert machine.run(sid, "I'll be taking this to a tribunal")["reason"] == "legal" and len(slack.payloads) == 2
+
+
+def test_ordinary_messages_after_a_handoff_do_not_alert(make_machine):
+    slack = RecordingSlack()
+    talk(make_machine(slack=slack), "I was charged twice", "I was charged twice, please hurry", "this is ridiculous", "thanks")
+    assert len(slack.payloads) == 1
+
+
+def test_every_reason_in_the_handoff_message_counts_as_alerted(make_machine):
+    slack = RecordingSlack()
+    talk(make_machine(slack=slack), "I was charged twice and my lawyer will be in touch", "I was charged twice, still waiting")
+    assert len(slack.payloads) == 1
