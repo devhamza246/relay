@@ -216,25 +216,187 @@ The compose default is `replay`, which needs no key and cannot spend. Replaying 
 run's scores exactly, and CI gates on this. The demo shows the retention period, uses fictional identities and asks
 visitors not to enter personal data.
 
-## Run it
+## Run it locally
 
 ```bash
 git clone https://github.com/devhamza246/relay && cd relay
-cp .env.example .env        # set RELAY_ADMIN_DB_PASSWORD and RELAY_APP_DB_PASSWORD
+cp .env.example .env        # set RELAY_ADMIN_DB_PASSWORD and RELAY_APP_DB_PASSWORD (openssl rand -hex 24)
 docker network create ingress_default   # the compose file expects a shared proxy network
 docker compose --env-file .env up -d --build --wait
 # open http://localhost:8817
 ```
 
-| Setting | Effect |
-|---|---|
-| `RELAY_LLM_MODE=auto` + `ANTHROPIC_API_KEY` | Recordings first, live on a miss. `live` always calls the model. Both are capped by `RELAY_DAILY_SPEND_CAP_USD` (default $0.05; 0 allows no call) and `RELAY_VISITOR_LIVE_PER_DAY` (default 8; 0 means no per-visitor limit). |
-| `ZENDESK_SUBDOMAIN`, `ZENDESK_EMAIL`, `ZENDESK_API_TOKEN` | Optional. When all three are set, handoffs and ticket requests are created in that Zendesk account instead of the demo helpdesk. Unset on the public demo. |
-| `SLACK_WEBHOOK_URL` | Handoffs are posted to Slack, at most `RELAY_SLACK_MAX_PER_HOUR` (20) in total and `RELAY_VISITOR_HANDOFFS_PER_DAY` (5) per visitor. On a public demo, any visitor can trigger one. |
-| `RELAY_ADMIN_TOKEN` | Enables the conversation export endpoint. |
+This needs no API key and cannot spend money. Every setting is listed under [Settings](#3-settings-).
 
 Embed the widget elsewhere with `<script src="https://your-host/widget.js" data-api="https://your-host" defer></script>`
 (same origin only as shipped: no CORS headers are sent).
+
+## Deploy on a new server
+
+Follow the steps in order. The live server is described in a separate private repository,
+[homelab](https://github.com/devhamza246/homelab#set-up-a-new-server) (owner only). It covers Docker, the shared nginx and the
+Cloudflare tunnel. On any other server, use your own reverse proxy (see step 6).
+
+| Mark | Meaning |
+|---|---|
+| ✅ | Run on an empty Docker machine on 2026-12-25, with made-up passwords |
+| ⚠️ | Not tested on a clean machine |
+
+### 1. Before you start ⚠️
+
+- On the homelab server, finish homelab steps 0 to 8 first. Relay is part of step 9.
+- Elsewhere you need Git, `curl`, Docker Engine with the Compose plugin, and a shared network:
+  `docker network create ingress_default`. Skip that command on the homelab server, where step 8 makes the network.
+- Relay needs no other app. Its containers may use up to about 3.8 GB of memory together, 1.5 GB of it by a setup step that
+  exits. The images take about 1.6 GB of disk.
+- The CI images are public, so no registry login is needed.
+- Optional accounts: Anthropic (live answers), Slack (handoff messages), Zendesk (real tickets).
+
+### 2. Get the code ✅
+
+```bash
+git clone https://github.com/devhamza246/relay /mnt/Data/Github/relay
+cd /mnt/Data/Github/relay
+```
+
+Another folder works too, but the homelab scripts look here. Run all later commands from this folder.
+
+### 3. Settings ✅
+
+This creates `.env`, readable only by you, with three random secrets:
+
+```bash
+(umask 077; cp .env.example .env)
+for name in RELAY_ADMIN_DB_PASSWORD RELAY_APP_DB_PASSWORD RELAY_ADMIN_TOKEN; do
+  sed -i "s/^$name=\$/$name=$(openssl rand -hex 24)/" .env
+done
+```
+
+Then open `.env` in an editor for the optional ones. Never commit it.
+
+| Setting | Default | What it is and where to get it |
+|---|---|---|
+| `RELAY_ADMIN_DB_PASSWORD` | **required** | Database owner, used only by the setup step. Made above. Letters and digits only, because it goes into a URL. Do not change it once the database exists: the next deploy would fail to log in. |
+| `RELAY_APP_DB_PASSWORD` | **required** | The API's limited database login. Made above, same rule for characters. Can be changed later; the next deploy applies it. |
+| `RELAY_ADMIN_TOKEN` | empty | Made above. Opens `GET /api/admin/export` with the header `Authorization: Bearer <token>`. Empty turns the endpoint off. |
+| `RELAY_LLM_MODE` | `replay` | `replay`: recorded answers, never spends. `rules`: no model at all. `auto`: recordings first, live on a miss (the public demo uses this). `live`: always calls the model. |
+| `ANTHROPIC_API_KEY` | empty | Needed for `auto` and `live`. Create it at [platform.claude.com](https://platform.claude.com), API keys. **Costs money**, up to the cap below. |
+| `RELAY_DAILY_SPEND_CAP_USD` | `0.05` | Most that all visitors together may spend per UTC day. `0` allows no live call. |
+| `RELAY_VISITOR_LIVE_PER_DAY` | `8` | Live messages per visitor per UTC day. `0` means no limit. |
+| `SLACK_WEBHOOK_URL` | empty | Posts handoffs to Slack. Create it in your Slack app under Incoming Webhooks (the live demo uses the app "Beacon" and the channel `#relay`). Empty: the message is shown in the demo but not sent. On a public demo, any visitor can trigger a post. |
+| `RELAY_SLACK_MAX_PER_HOUR` | `20` | Handoffs posted to Slack per hour, all visitors together. `0` posts nothing. |
+| `RELAY_VISITOR_HANDOFFS_PER_DAY` | `5` | Handoffs posted to Slack per visitor per UTC day. `0` means no limit. |
+| `RELAY_VISITOR_SLACK_TESTS_PER_DAY` | `5` | "Send test" posts per visitor per UTC day, to the visitor's own Slack. `0` means no limit. |
+| `ZENDESK_SUBDOMAIN` | empty | The first part of `<subdomain>.zendesk.com`. All three Zendesk settings must be set, otherwise the demo helpdesk is used. |
+| `ZENDESK_EMAIL` | empty | Email of the Zendesk agent that owns the token. |
+| `ZENDESK_API_TOKEN` | empty | Zendesk Admin Center, Apps and integrations, API tokens. |
+| `RELAY_VISITOR_TICKETS_PER_DAY` | `10` | Tickets a visitor can ask for per UTC day. `0` means no limit. |
+| `RELAY_RATE_LIMIT_PER_MIN` | `20` | Messages, and new chats, per visitor per minute. `0` means no limit. |
+| `RELAY_MAX_CONCURRENT_TURNS` | `24` | Replies written at the same time. At least 1. |
+| `RELAY_RETENTION_HOURS` | `24` | Conversations are deleted this long after the last message. `0` keeps them forever. |
+| `RELAY_API_PORT`, `RELAY_UI_PORT` | `8816`, `8817` | Ports on the server itself (127.0.0.1 only). |
+
+Two more are not for `.env`. `RELAY_IMAGE_TAG` is written to `.image.env` by the deploy script. `RELAY_IMAGE_MODE=build` in
+front of the deploy command builds on the server instead of downloading.
+
+### 4. Database, data and network
+
+- **Database ✅** Nothing to do. On every deploy the `bootstrap` container creates missing tables, the limited login, the help
+  center index and the sample orders, then exits. `Exited (0)` is its normal state. It adds missing tables and indexes only: a
+  future change to an existing column would need its own migration.
+- **Data** lives in the volume `relay_pgdata`. Redis keeps nothing on disk, so a restart resets the daily counters, the spend
+  total included.
+- **Replacing an old server?** ⚠️ Nothing has to be copied: the content is sample data and conversations last 24 hours. Copy the
+  old `.env` to keep the same keys. If you want the old conversations, copy `relay_pgdata` before the first deploy (homelab,
+  "Bring data from the old server"), together with the old `.env`, because the passwords must match.
+- **Network overlap ✅** The compose file sets no address range, so Docker picks a free one. It cannot see networks behind your
+  router. It once picked `192.168.96.0/20`, which contains `192.168.100.0/24`, a common home router range: devices there got no
+  answers from the server. After the first deploy, look at the range:
+
+  ```bash
+  docker network inspect relay_default -f '{{(index .IPAM.Config 0).Subnet}}'
+  ```
+
+  If it contains a network you use, choose a free range and deploy again. This restarts Relay and keeps its data:
+
+  ```bash
+  cat > docker-compose.override.yml <<'Y'
+  networks:
+    default:
+      ipam:
+        config:
+          - subnet: 10.231.7.0/24
+  Y
+  docker compose --env-file .env --env-file .image.env down
+  scripts/deploy-server.sh
+  ```
+
+### 5. First deploy ✅
+
+```bash
+scripts/deploy-server.sh
+```
+
+It updates the checkout to the newest `main`, downloads the images CI built for that commit, and waits until everything is
+healthy. If the download fails, it builds the images on the server, which takes longer and needs internet access. The local
+build was not part of the rehearsal, but CI does it on a clean machine for every change.
+
+Do not use homelab's `scripts/deploy.sh relay` for this: it only starts containers that were deployed before.
+
+### 6. Check
+
+On the server ✅
+
+```bash
+docker compose --env-file .env --env-file .image.env ps -a     # four healthy, relay-bootstrap "Exited (0)"
+curl -s http://127.0.0.1:8817/healthz                          # {"status":"ok"}
+sid=$(curl -fsS -X POST http://127.0.0.1:8817/api/sessions -H 'Content-Type: application/json' -d '{"engine": "rules"}' \
+  | sed -E 's/.*"session_id": ?"([^"]+)".*/\1/')
+curl -fsS -X POST "http://127.0.0.1:8817/api/sessions/$sid/messages" -H 'Content-Type: application/json' \
+  -d '{"text": "How much does express delivery cost?"}' | grep -o '"outcome": "[a-z]*"'      # "outcome": "answered"
+```
+
+From outside ⚠️
+
+1. The homelab nginx already has a file for `relay.hamzacodes.dev`. The Cloudflare tunnel needs a route for that name to
+   `http://my_portfolio_nginx:80` (homelab step 8). `https://relay.hamzacodes.dev/healthz` then answers `{"status":"ok"}`.
+2. With your own proxy: send `/api/` and `/healthz` to `relay-api:8000` and the rest to `relay-ui:8080` on the
+   `ingress_default` network. Turn response buffering off, and set `X-Real-IP` and `CF-Connecting-IP` to the visitor's address,
+   overwriting what the visitor sent. The per-visitor limits depend on it.
+3. If you set `SLACK_WEBHOOK_URL`: write "I want to talk to a person" in the chat. A message appears in your channel.
+
+### 7. Later deploys ✅
+
+Merging to `main` does not deploy. Wait until CI on `main` is green, because it publishes the images last, then:
+
+```bash
+cd /mnt/Data/Github/relay && scripts/deploy-server.sh
+```
+
+After changing only `.env`:
+
+```bash
+docker compose --env-file .env --env-file .image.env up -d --wait
+```
+
+Always pass both files. Without `.image.env`, Compose looks for an image named `local`.
+
+### 8. Rollback ✅
+
+```bash
+git log --oneline -10 origin/main            # pick the version to go back to
+sha=$(git rev-parse <commit>)
+git checkout "$sha" && scripts/deploy-server.sh "$sha"
+```
+
+The checkout matters: with the SHA alone, the script would rebuild the code you already have. Images exist for commits on `main`
+since 2026-12-20 (`3c679cf`).
+
+- **Not undone:** the database. Tables and conversations stay as they are, and so does `.env`.
+- Versions before `e95ac42` do not update `.image.env`. After going back that far, change nothing with the `.env` command in
+  step 7; run the rollback command again instead.
+- **Return to the newest version:** `git checkout main && scripts/deploy-server.sh`
+- **Stop Relay:** `docker compose --env-file .env --env-file .image.env down`. This keeps the data. Adding `-v` deletes it.
 
 ## Tests and evals
 
