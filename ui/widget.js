@@ -161,6 +161,8 @@
       bubble.appendChild(el("span", "tag warn", "Handed to a human · " + done.ticket + (sent ? " · Slack alerted" : " · Slack alert simulated (demo)")));
     }
     var engineLabel = { rules: "rule-based offline engine", recorded: "recorded model answer", live: "live model" }[done.engine];
+    var written = (done.usage || []).filter(function (u) { return u.role === "answer" && /^claude-/.test(u.model); }).pop();
+    if (written) engineLabel = (written.cached ? "recorded model answer" : "live model") + " · " + modelName(written.model);
     if (done.outcome === "answered") {
       bubble.appendChild(el("span", "tag", engineLabel));
       var no = el("button", "nohelp", "That didn't help"); no.type = "button";
@@ -183,6 +185,12 @@
       });
     }
     return pump();
+  }
+
+  // "claude-sonnet-5-6" -> "Claude Sonnet 5.6"
+  function modelName(id) {
+    var parts = id.split("-");
+    return "Claude " + parts[1].charAt(0).toUpperCase() + parts[1].slice(1) + " " + parts.slice(2).join(".");
   }
 
   // A retry repeats the ID, so the server does not act twice on a message that did arrive.

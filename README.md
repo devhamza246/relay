@@ -31,7 +31,7 @@ flowchart TD
     E -- question --> K["Hybrid retrieval<br/>pgvector + full text"]
     K --> C{Confidence}
     C -- low --> U["I don't know, offer a human<br/>(counts as a failed answer)"]
-    C -- ok --> G["Answer (claude-sonnet-5-5)"]
+    C -- ok --> G["Answer (claude-sonnet-5-6)"]
     G --> CG["Citation gate<br/>sentence by sentence"]
     CG --> W
     A --- PG[(PostgreSQL + pgvector<br/>help center, orders, logs, tickets)]
@@ -78,6 +78,11 @@ failures, no token leakage). It has **not** been run against a real Zendesk acco
 [`docs/superpowers/specs/2026-12-18-helpdesk-integration-design.md`](docs/superpowers/specs/2026-12-18-helpdesk-integration-design.md).
 
 ## Results
+
+**These results are for Sonnet 5.5, not the model that answers live today.** On 2026-12-27 live answers moved to Claude Sonnet
+5.6 without a new paid run, so its answer quality, speed and cost per answer have not been measured here. Sonnet 5.6 cannot turn
+thinking off, so a live answer may start later and cost more than the figures below. The recorded answers are still the Sonnet
+5.5 ones, and the chat labels each answer with the model that wrote it.
 
 Measured on 2026-11-26. "Real model" is Claude Haiku 5.5 and Sonnet 5.5 called through the API. "Rules" is the offline
 stand-in with no model (keyword triage, quoted help center sentences).
@@ -187,7 +192,7 @@ The public demo **answers live up to a small daily cap and otherwise replays rec
 
 | Limit | Value |
 |---|---|
-| Spend, all visitors | $0.05 per UTC day (about 20 live answers) |
+| Spend, all visitors | $0.05 per UTC day (about 20 live answers at the Sonnet 5.5 cost; not measured on 5.6) |
 | Live messages per visitor (by IP address or IPv6 /64, stored as a keyed hash) | 8 per UTC day |
 
 The status line shows what is left. When either limit is reached, a new knowledge question gets a plain message saying the

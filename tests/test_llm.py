@@ -5,7 +5,7 @@ from types import SimpleNamespace as NS
 import pytest
 
 from app.config import Settings
-from app.llm import AllowanceExhausted, Budget, Cassette, LiveGate, LLMError, ModelEngine, ReplayMiss
+from app.llm import AllowanceExhausted, Budget, Cassette, LiveGate, LLMError, ModelEngine, ReplayMiss, cost_of
 from app.retrieval import Hit
 from app.sessions import MemorySessions
 
@@ -53,7 +53,7 @@ def test_record_then_replay_without_any_call(tmp_path):
     rec.triage("express price?")
     assert "".join(rec.stream_answer("express price?", HITS, "", usage)) == "Express costs $14.95 [1]."
     assert usage[0].cost_usd == pytest.approx((1000 * 2 + 100 * 10) / 1e6)
-    assert client.calls[1]["thinking"] == {"type": "between_tools"} and "temperature" not in client.calls[1]
+    assert "temperature" not in client.calls[1]
 
     replay = engine(tmp_path, "replay", replay_only=True)
     usage = []
@@ -210,3 +210,83 @@ def test_the_budget_starts_from_what_was_already_spent_today():
     sessions = MemorySessions()
     Budget(1.0, sessions).add(0.4)
     assert Budget(1.0, sessions).spent == pytest.approx(0.4)
+
+
+def answer(e, usage=None):
+    return "".join(e.stream_answer("express price?", HITS, "", [] if usage is None else usage))
+
+
+def test_answers_are_asked_in_a_form_sonnet_5_6_accepts(tmp_path):
+    """It cannot turn thinking off (disabled and between_tools are a 400), and thinking uses up max_tokens."""
+    client = FakeClient()
+    answer(engine(tmp_path, "live", client=client))
+    call = client.calls[0]
+    assert call["model"] == "claude-sonnet-5-6" and call["thinking"] == {"type": "adaptive"}
+    assert call["output_config"] == {"effort": "low"} and call["max_tokens"] >= 1500
+
+
+def test_every_model_in_use_counts_towards_the_spend_cap():
+    s = Settings()
+    for model in (s.triage_model, s.answer_model, s.summary_model):
+        assert cost_of(model, 1000, 1000) > 0, model
+
+
+def record_with(tmp_path, model):
+    s = Settings(llm_mode="record", cassette=str(tmp_path / "c.jsonl"), answer_model=model)
+    answer(ModelEngine(s, Cassette(s.cassette), Budget(1.0), False, FakeClient()))
+
+
+@pytest.mark.parametrize("mode,replay_only", [("replay", True), ("auto", False)])
+def test_answers_recorded_on_sonnet_5_5_still_replay_under_their_own_name(tmp_path, mode, replay_only):
+    record_with(tmp_path, "claude-sonnet-5-5")
+    client, usage = FakeClient(), []
+    assert answer(engine(tmp_path, mode, replay_only, client), usage) == "Express costs $14.95 [1]."
+    assert usage[0].model == "claude-sonnet-5-5" and usage[0].cached and client.calls == []
+
+
+def test_recording_asks_the_current_model_even_if_an_older_one_was_recorded(tmp_path):
+    record_with(tmp_path, "claude-sonnet-5-5")
+    client = FakeClient()
+    answer(engine(tmp_path, "record", client=client))
+    assert [c["model"] for c in client.calls] == ["claude-sonnet-5-6"]
+
+
+def test_a_newer_recording_wins_over_the_sonnet_5_5_one(tmp_path):
+    for model in ("claude-sonnet-5-5", "claude-sonnet-5-6"):
+        record_with(tmp_path, model)
+    usage = []
+    answer(engine(tmp_path, "replay", True), usage)
+    assert usage[0].model == "claude-sonnet-5-6"
+
+
+def test_an_answer_lost_while_thinking_is_charged_at_its_upper_limit(tmp_path):
+    """Thinking is billed but sends no text, so nothing that arrived shows what the call cost."""
+    class Lost(FakeStream):
+        def get_final_message(self):
+            raise ConnectionError()
+
+    class Client(FakeClient):
+        def stream(self, **kw):
+            self.calls.append(kw)
+            return Lost([])
+
+    client = Client()
+    live = engine(tmp_path, "live", client=client)
+    with pytest.raises(LLMError):
+        answer(live)
+    assert live.budget.spent >= cost_of("claude-sonnet-5-6", 0, client.calls[0]["max_tokens"]) > 0
+
+
+def test_running_out_of_tokens_while_thinking_is_a_model_failure(tmp_path):
+    class Spent(FakeStream):
+        def get_final_message(self):
+            return NS(usage=NS(input_tokens=1000, output_tokens=1500), stop_reason="max_tokens")
+
+    class Client(FakeClient):
+        def stream(self, **kw):
+            return Spent([])
+
+    live = engine(tmp_path, "live", client=Client())
+    with pytest.raises(LLMError, match="ran out"):
+        answer(live)
+    assert live.budget.spent == pytest.approx((1000 * 2 + 1500 * 10) / 1e6)
