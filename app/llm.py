@@ -23,7 +23,11 @@ from .config import Settings
 from .retrieval import Hit, terms
 
 log = logging.getLogger("relay")
-PRICING = {"claude-haiku-5-5": (0.10, 0.50), "claude-sonnet-5-5": (2.00, 10.00)}  # USD per million tokens (input, output)
+# USD per million tokens (input, output). A model missing here would count as free and get past the daily cap.
+PRICING = {"claude-haiku-5-5": (0.10, 0.50), "claude-sonnet-5-5": (2.00, 10.00), "claude-sonnet-5-6": (2.00, 10.00)}
+# The cassette's answers were recorded on this model. They keep replaying, under its name, until new ones are recorded.
+RECORDED_ANSWER_MODEL = "claude-sonnet-5-5"
+ANSWER_MAX_TOKENS = 1500  # up to 3 short sentences, plus the thinking that Sonnet 5.6 always may do first
 
 
 class LLMError(RuntimeError):
@@ -309,17 +313,21 @@ class ModelEngine:
         user = prompts.answer_user(question, [(i, h.title, h.text) for i, h in enumerate(hits, 1)], previous)
         key = self.cassette.key("answer", model, prompts.ANSWER_SYSTEM, user)
         hit = self._lookup(key)
+        if not hit and self.s.llm_mode != "record":  # recording is how the older answers get replaced
+            hit = self._lookup(self.cassette.key("answer", RECORDED_ANSWER_MODEL, prompts.ANSWER_SYSTEM, user))
         if hit:
-            usage.append(Usage("answer", model, hit["input_tokens"], hit["output_tokens"], cached=True))
+            usage.append(Usage("answer", hit["model"], hit["input_tokens"], hit["output_tokens"], cached=True))
             yield from re.findall(r"\S+\s*", hit["text"])
             return
         client = self._anthropic()
-        start, first, parts, final = time.perf_counter(), 0.0, [], None
-        with self._reserving(model, prompts.ANSWER_SYSTEM + user, 500):
+        start, first, parts, final, opened = time.perf_counter(), 0.0, [], None, False
+        with self._reserving(model, prompts.ANSWER_SYSTEM + user, ANSWER_MAX_TOKENS):
             try:
                 with client.messages.stream(
-                        model=model, max_tokens=500, system=prompts.ANSWER_SYSTEM, messages=[{"role": "user", "content": user}],
-                        thinking={"type": "between_tools"}, output_config={"effort": "low"}) as stream:
+                        model=model, max_tokens=ANSWER_MAX_TOKENS, system=prompts.ANSWER_SYSTEM,
+                        messages=[{"role": "user", "content": user}],
+                        thinking={"type": "adaptive"}, output_config={"effort": "low"}) as stream:
+                    opened = True
                     for delta in stream.text_stream:
                         first = first or (time.perf_counter() - start) * 1000
                         parts.append(delta)
@@ -330,8 +338,8 @@ class ModelEngine:
             finally:
                 if final:
                     tokens = final.usage.input_tokens, final.usage.output_tokens
-                else:  # cut off midway: what arrived is billed, so count an estimate
-                    tokens = (_tokens(prompts.ANSWER_SYSTEM + user), _tokens("".join(parts))) if parts else (0, 0)
+                else:  # cut off midway: billed, but thinking is not visible here, so count the most it can have cost
+                    tokens = (_tokens(prompts.ANSWER_SYSTEM + user), ANSWER_MAX_TOKENS) if opened else (0, 0)
                 record = Usage("answer", model, *tokens, (time.perf_counter() - start) * 1000, first)
                 self._charge(record)
         usage.append(record)
@@ -339,6 +347,8 @@ class ModelEngine:
             self._record(record, key, "".join(parts))
         if final.stop_reason == "refusal":
             raise LLMError("the model declined to answer")
+        if final.stop_reason == "max_tokens" and not "".join(parts).strip():
+            raise LLMError("the model ran out of tokens before it answered")
 
     def summarize(self, transcript: list[dict], reason: str) -> tuple[dict, Usage]:
         return self._json("summary", self.s.summary_model, prompts.SUMMARY_SYSTEM,

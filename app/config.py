@@ -29,7 +29,7 @@ class Settings:
     anthropic_key: str = field(default_factory=lambda: _env("ANTHROPIC_API_KEY"))
     cassette: str = field(default_factory=lambda: _env("RELAY_CASSETTE", str(ROOT.parent / "eval" / "cassette.jsonl")))
     triage_model: str = field(default_factory=lambda: _env("RELAY_TRIAGE_MODEL", "claude-haiku-5-5"))
-    answer_model: str = field(default_factory=lambda: _env("RELAY_ANSWER_MODEL", "claude-sonnet-5-5"))
+    answer_model: str = field(default_factory=lambda: _env("RELAY_ANSWER_MODEL", "claude-sonnet-5-6"))
     summary_model: str = field(default_factory=lambda: _env("RELAY_SUMMARY_MODEL", "claude-haiku-5-5"))
     daily_spend_cap_usd: float = field(default_factory=lambda: float(_env("RELAY_DAILY_SPEND_CAP_USD", "0.05")))
     # Messages per visitor per UTC day that may call the live model. 0 = no per-visitor limit (benchmarks).

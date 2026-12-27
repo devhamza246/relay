@@ -75,7 +75,8 @@ class Stub(SimpleHTTPRequestHandler):
             self.wfile.write(b'data: {"type": "status", "text": "Reading your message"}\n\n')
             self.wfile.flush()
             time.sleep(self.behaviour.get("message_delay", 0))
-            for event in ({"type": "token", "text": DONE["text"]}, DONE):
+            done = self.behaviour.get("done", DONE)
+            for event in ({"type": "token", "text": done["text"]}, done):
                 self.wfile.write(f"data: {json.dumps(event)}\n\n".encode())
         except (BrokenPipeError, ConnectionResetError):
             pass
@@ -516,3 +517,16 @@ def test_the_message_box_does_not_make_phones_zoom_in(open_page):
 
 def test_the_notice_says_handoffs_are_kept_in_slack(open_page):
     expect(open_page().locator(".notice")).to_contain_text("Slack")
+
+
+@pytest.mark.parametrize("model,cached,label", [
+    ("claude-sonnet-5-5", True, "recorded model answer · Claude Sonnet 5.5"),
+    ("claude-sonnet-5-6", False, "live model · Claude Sonnet 5.6")])
+def test_an_answer_names_the_model_that_wrote_it(open_page, model, cached, label):
+    """Recordings come from an older model than live answers. The message can still count as live when only triage was."""
+    done = {"type": "done", "text": "Express costs $14.95 [1].", "outcome": "answered", "state": "open", "engine": "live",
+            "failed_answers": 0, "citations": [], "usage": [{"role": "triage", "model": "claude-haiku-5-5", "cached": False},
+                                                            {"role": "answer", "model": model, "cached": cached}]}
+    page = open_page(done=done)
+    page.locator("#chips button", has_text="Billing dispute").click()
+    expect(page.locator(".msg.bot .tag").last).to_have_text(label)
