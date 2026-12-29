@@ -492,6 +492,8 @@ The confidence thresholds were picked on a separate development set, [`calibrati
   policy and a way to answer deletion requests. None of that is provided here.
 - Out of scope: voice, Zendesk or Intercom sync, other languages, refunds, an agent inbox, analytics.
 - Failed model calls and undelivered Slack handoffs are logged as warnings, by kind only, never with a key or webhook address.
+- Each live call with the server's own key also writes a fixed line, `HOMELAB_ALERT {...}`, to the API's log: Claude works, the key is
+  refused, the credit is used up, or a model no longer exists. On the live server, homelab reads it and posts to Slack.
 - Not done: load testing, accessibility audit, backups.
 
 MIT licensed.
