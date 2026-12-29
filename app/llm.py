@@ -21,6 +21,7 @@ from typing import Iterator
 from . import prompts, rules
 from .config import Settings
 from .retrieval import Hit, terms
+from .service_status import report, state_of
 
 log = logging.getLogger("relay")
 # USD per million tokens (input, output). A model missing here would count as free and get past the daily cap.
@@ -215,6 +216,7 @@ class ModelEngine:
         self.name = "recorded" if replay_only else "live"
         self.gate: LiveGate | None = None  # set on a per-message copy
         self.own_key = ""  # a visitor's key, only ever on a per-message copy
+        self._missing: set[str] = set()  # models the API no longer has; shared with the per-message copies
         self._client = client
         if client is None and not replay_only and settings.anthropic_key:
             self._client = self._make_client()  # at startup, not during the first customer's message
@@ -231,11 +233,22 @@ class ModelEngine:
         own.own_key, own.gate, own.replay_only, own.name, own._client = api_key, None, False, "live", None
         return own
 
-    def _failure(self, role: str, exc: Exception) -> LLMError:
+    def _works(self, model: str) -> None:
+        """Tells Homelab that Claude answers us. Not while another model is missing: that problem is still there."""
+        if not self.own_key:
+            self._missing.discard(model)
+            if not self._missing:
+                report("claude", "ok")
+
+    def _failure(self, role: str, model: str, exc: Exception) -> LLMError:
         """Only the kind of error is kept: the provider's message can quote the key."""
         if self.own_key:  # the visitor's problem, not a fault of this service
             return OwnKeyError(f"{role} call failed: {type(exc).__name__}")
         log.warning("model call failed: role=%s error=%s status=%s", role, type(exc).__name__, getattr(exc, "status_code", None))
+        state = state_of(getattr(exc, "status_code", None), str(exc))  # Homelab posts it to Slack; the text itself stays here
+        if state == "model":
+            self._missing.add(model)
+        report("claude", state)
         return LLMError(f"{role} call failed: {type(exc).__name__}")
 
     def _anthropic(self):
@@ -297,10 +310,11 @@ class ModelEngine:
                     output_config={"effort": "low", "format": {"type": "json_schema", "schema": schema}})
                 usage = Usage(role, model, msg.usage.input_tokens, msg.usage.output_tokens, (time.perf_counter() - start) * 1000)
                 self._charge(usage)
+                self._works(model)
                 text = "".join(b.text for b in msg.content if b.type == "text")
                 data = json.loads(text)
             except Exception as exc:  # any provider or parsing failure: the caller falls back to rules/templates
-                raise self._failure(role, exc) from None
+                raise self._failure(role, model, exc) from None
         self._record(usage, key, text)
         return data, usage
 
@@ -333,8 +347,9 @@ class ModelEngine:
                         parts.append(delta)
                         yield delta
                     final = stream.get_final_message()
+                self._works(model)
             except Exception as exc:
-                raise self._failure("answer", exc) from None
+                raise self._failure("answer", model, exc) from None
             finally:
                 if final:
                     tokens = final.usage.input_tokens, final.usage.output_tokens

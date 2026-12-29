@@ -2,6 +2,8 @@
 import json
 from types import SimpleNamespace as NS
 
+import anthropic
+import httpx2
 import pytest
 
 from app.config import Settings
@@ -290,3 +292,110 @@ def test_running_out_of_tokens_while_thinking_is_a_model_failure(tmp_path):
     with pytest.raises(LLMError, match="ran out"):
         answer(live)
     assert live.budget.spent == pytest.approx((1000 * 2 + 1500 * 10) / 1e6)
+
+
+# --- What Homelab reads to alert on Slack (app/service_status.py) ---
+
+def refusal(status, message="no"):
+    """The provider's real error for an HTTP status."""
+    http = anthropic.Anthropic(api_key="sk-ant-test", base_url="http://test", max_retries=0, http_client=httpx2.Client(
+        transport=httpx2.MockTransport(lambda r: httpx2.Response(status, json={"error": {"type": "x", "message": message}}))))
+    with pytest.raises(anthropic.APIStatusError) as caught:
+        http.messages.create(model="m", max_tokens=1, messages=[{"role": "user", "content": "x"}])
+    return caught.value
+
+
+class Refusing(FakeClient):
+    """Refuses every call, or only those to one model."""
+
+    def __init__(self, error, model=None):
+        super().__init__()
+        self.error, self.model = error, model
+
+    def create(self, **kw):
+        if self.model in (None, kw["model"]):
+            raise self.error
+        return super().create(**kw)
+
+    def stream(self, **kw):
+        if self.model in (None, kw["model"]):
+            raise self.error
+        return super().stream(**kw)
+
+
+def states(capfd):
+    lines = [x for x in capfd.readouterr().err.splitlines() if x.startswith("HOMELAB_ALERT ")]
+    reports = [json.loads(x.removeprefix("HOMELAB_ALERT ")) for x in lines]
+    assert all(set(r) == {"service", "state"} and r["service"] == "claude" for r in reports)
+    return [r["state"] for r in reports]
+
+
+def fail_both(e):
+    with pytest.raises(LLMError):
+        e.triage("hi")
+    with pytest.raises(LLMError):
+        answer(e)
+
+
+@pytest.mark.parametrize("status, message, state", [
+    (401, "invalid x-api-key", "key"), (400, "Your credit balance is too low to access the Anthropic API.", "credit")])
+def test_a_refused_shared_key_is_reported_for_triage_and_answers(tmp_path, capfd, status, message, state):
+    fail_both(engine(tmp_path, "auto", client=Refusing(refusal(status, message))))
+    assert states(capfd) == [state, state]
+
+
+@pytest.mark.parametrize("status", [429, 500, 529])
+def test_problems_that_pass_by_themselves_are_not_reported(tmp_path, capfd, status):
+    fail_both(engine(tmp_path, "auto", client=Refusing(refusal(status, "Overloaded"))))
+    assert states(capfd) == []
+
+
+def test_working_calls_are_reported_and_replays_are_not(tmp_path, capfd):
+    rec = engine(tmp_path, "record", client=FakeClient())
+    rec.triage("hi")
+    answer(rec)
+    assert states(capfd) == ["ok", "ok"]
+    rec.triage("hi")
+    answer(rec)
+    assert states(capfd) == []
+
+
+def test_an_unreadable_reply_still_means_the_service_works(tmp_path, capfd):
+    class Garbled(FakeClient):
+        def create(self, **kw):
+            return NS(content=[NS(type="text", text="not json")], usage=NS(input_tokens=1, output_tokens=1))
+
+    with pytest.raises(LLMError):
+        engine(tmp_path, "auto", client=Garbled()).triage("hi")
+    assert states(capfd) == ["ok"]
+
+
+def test_the_spend_cap_is_not_reported(tmp_path, capfd):
+    fail_both(engine(tmp_path, "auto", client=FakeClient(), cap=0))
+    assert states(capfd) == []
+
+
+def test_calls_with_a_visitors_key_are_never_reported(tmp_path, capfd, monkeypatch):
+    clients = iter([Refusing(refusal(401)), FakeClient()])
+    monkeypatch.setattr(ModelEngine, "_make_client", lambda self, key="": next(clients))
+    shared = engine(tmp_path, "auto", client=FakeClient())
+    fail_both(shared.with_key("sk-ant-visitor"))
+    own = shared.with_key("sk-ant-visitor")
+    own.triage("hi")
+    answer(own)
+    assert states(capfd) == []
+
+
+def test_one_missing_model_is_not_reported_as_fixed_by_the_other(tmp_path, capfd):
+    """Triage and answers use different models. Without this, every message would report broken and working again."""
+    s = Settings()
+    client = Refusing(refusal(404, "model: gone"), model=s.answer_model)
+    e = engine(tmp_path, "auto", client=client)
+    with pytest.raises(LLMError):
+        answer(e)
+    e.triage("hi")
+    assert states(capfd) == ["model"]
+    client.model = "nothing"
+    answer(e)
+    e.triage("hi")
+    assert states(capfd) == ["ok", "ok"]
