@@ -6,6 +6,8 @@
 
 **Live demo:** https://relay.hamzacodes.dev · **Results on Gauge:** https://gauge.hamzacodes.dev (suites `relay-support-live`, `relay-support-holdout` and `relay-support-rules`)
 
+**Set it up:** [on a new server](#deploy-on-a-new-server) · [on your own computer](#run-it-locally)
+
 A chat widget answers from a help center and cites its sources. A billing dispute, legal threat, angry customer, security or
 safety report, request for a person, or two failed answers hands the conversation to a human: a ticket is opened and a Slack
 message with a summary, suspected intent and transcript is built.
@@ -238,14 +240,56 @@ Embed the widget elsewhere with `<script src="https://your-host/widget.js" data-
 
 ## Deploy on a new server
 
-Follow the steps in order. The live server is described in a separate private repository,
-[homelab](https://github.com/devhamza246/homelab#set-up-a-new-server) (owner only). It covers Docker, the shared nginx and the
-Cloudflare tunnel. On any other server, use your own reverse proxy (see step 6).
-
 | Mark | Meaning |
 |---|---|
-| ✅ | Run on an empty Docker machine on 2026-12-25, with made-up passwords |
+| ✅ | Run on an empty Docker machine, with made-up passwords (Quick steps on 2026-12-29, the rest on 2026-12-25) |
 | ⚠️ | Not tested on a clean machine |
+
+### Quick steps
+
+Do these in order. Run every command on the server.
+
+1. With homelab: do steps 0 to 8 of the [homelab guide](https://github.com/devhamza246/homelab#set-up-a-new-server) (private
+   repository). Then go to step 3 here. ⚠️
+2. Without homelab: install Git, curl and Docker with Compose. Then make the shared network: ⚠️
+   ```bash
+   docker network create ingress_default
+   ```
+3. Download the code: ✅
+   ```bash
+   git clone https://github.com/devhamza246/relay /mnt/Data/Github/relay
+   ```
+4. Go into the folder. Stay there for all the next steps: ✅
+   ```bash
+   cd /mnt/Data/Github/relay
+   ```
+5. Create the settings file: ✅
+   ```bash
+   [ -f .env ] || (umask 077; cp .env.example .env)
+   ```
+6. Fill in the two required settings. This command makes a random password for each: ✅
+   ```bash
+   for name in RELAY_ADMIN_DB_PASSWORD RELAY_APP_DB_PASSWORD; do
+     sed -i "s/^$name=\$/$name=$(openssl rand -hex 24)/" .env
+   done
+   ```
+7. Optional: open the file with `nano .env` and add [live answers or Slack messages](#optional-settings). Relay works without them.
+8. Start Relay. Wait for the line `Deployed relay`: ✅
+   ```bash
+   scripts/deploy-server.sh
+   ```
+9. Check that it runs. The answer must be `{"status":"ok"}`: ✅
+   ```bash
+   curl http://127.0.0.1:8817/healthz
+   ```
+10. Make it public: in Cloudflare, add a tunnel route from `relay.hamzacodes.dev` to `http://my_portfolio_nginx:80`. Skip this if
+    the route exists. Without homelab, [set up your own proxy](#6-check). ⚠️
+11. Open <https://relay.hamzacodes.dev> and click **Shipping cost**. You must get an answer with a source. ⚠️
+
+Something failed? Look at the messages with `docker logs relay-api` and `docker logs relay-bootstrap`. To go back to an older
+version, see [Rollback](#8-rollback-).
+
+The sections below explain each part. You need them only for more detail.
 
 ### 1. Before you start ⚠️
 
@@ -259,42 +303,56 @@ Cloudflare tunnel. On any other server, use your own reverse proxy (see step 6).
 
 ### 2. Get the code ✅
 
-```bash
-git clone https://github.com/devhamza246/relay /mnt/Data/Github/relay
-cd /mnt/Data/Github/relay
-```
-
-Another folder works too, but the homelab scripts look here. Run all later commands from this folder.
+Quick steps 3 and 4 do this. Another folder works too, but the homelab scripts look in `/mnt/Data/Github/relay`. Run all later
+commands from the folder you chose.
 
 ### 3. Settings ✅
 
-This creates `.env`, readable only by you, with three random secrets:
+Quick steps 5 and 6 create `.env`, readable only by you, with both required passwords. They never replace an existing file or
+password. Never commit `.env`.
 
-```bash
-(umask 077; cp .env.example .env)
-for name in RELAY_ADMIN_DB_PASSWORD RELAY_APP_DB_PASSWORD RELAY_ADMIN_TOKEN; do
-  sed -i "s/^$name=\$/$name=$(openssl rand -hex 24)/" .env
-done
-```
+#### Required settings
 
-Then open `.env` in an editor for the optional ones. Never commit it.
+| Setting | What it is and where to get it |
+|---|---|
+| `RELAY_ADMIN_DB_PASSWORD` | Database owner, used only by the setup step. Made by quick step 6. Letters and digits only, because it goes into a URL. Do not change it once the database exists: the next deploy would fail to log in. |
+| `RELAY_APP_DB_PASSWORD` | The API's limited database login. Made by quick step 6, same rule for characters. Can be changed later; the next deploy applies it. |
+
+#### Optional settings
+
+Relay works with the defaults. Change these in `.env`, then run the command for `.env` changes in [step 7](#7-later-deploys-).
+
+**Live answers from Claude.** Set `RELAY_LLM_MODE=auto` and add a key.
 
 | Setting | Default | What it is and where to get it |
 |---|---|---|
-| `RELAY_ADMIN_DB_PASSWORD` | **required** | Database owner, used only by the setup step. Made above. Letters and digits only, because it goes into a URL. Do not change it once the database exists: the next deploy would fail to log in. |
-| `RELAY_APP_DB_PASSWORD` | **required** | The API's limited database login. Made above, same rule for characters. Can be changed later; the next deploy applies it. |
-| `RELAY_ADMIN_TOKEN` | empty | Made above. Opens `GET /api/admin/export` with the header `Authorization: Bearer <token>`. Empty turns the endpoint off. |
 | `RELAY_LLM_MODE` | `replay` | `replay`: recorded answers, never spends. `rules`: no model at all. `auto`: recordings first, live on a miss (the public demo uses this). `live`: always calls the model. |
 | `ANTHROPIC_API_KEY` | empty | Needed for `auto` and `live`. Create it at [platform.claude.com](https://platform.claude.com), API keys. **Costs money**, up to the cap below. |
 | `RELAY_DAILY_SPEND_CAP_USD` | `0.05` | Most that all visitors together may spend per UTC day. `0` allows no live call. |
 | `RELAY_VISITOR_LIVE_PER_DAY` | `8` | Live messages per visitor per UTC day. `0` means no limit. |
+
+**Slack messages.** Add a webhook.
+
+| Setting | Default | What it is and where to get it |
+|---|---|---|
 | `SLACK_WEBHOOK_URL` | empty | Posts handoffs to Slack. Create it in your Slack app under Incoming Webhooks (the live demo uses the app "Beacon" and the channel `#relay`). Empty: the message is shown in the demo but not sent. On a public demo, any visitor can trigger a post. |
 | `RELAY_SLACK_MAX_PER_HOUR` | `20` | Handoffs posted to Slack per hour, all visitors together. `0` posts nothing. |
 | `RELAY_VISITOR_HANDOFFS_PER_DAY` | `5` | Handoffs posted to Slack per visitor per UTC day. `0` means no limit. |
 | `RELAY_VISITOR_SLACK_TESTS_PER_DAY` | `5` | "Send test" posts per visitor per UTC day, to the visitor's own Slack. `0` means no limit. |
+
+**Zendesk tickets.** Set all three.
+
+| Setting | Default | What it is and where to get it |
+|---|---|---|
 | `ZENDESK_SUBDOMAIN` | empty | The first part of `<subdomain>.zendesk.com`. All three Zendesk settings must be set, otherwise the demo helpdesk is used. |
 | `ZENDESK_EMAIL` | empty | Email of the Zendesk agent that owns the token. |
 | `ZENDESK_API_TOKEN` | empty | Zendesk Admin Center, Apps and integrations, API tokens. |
+
+**Everything else.**
+
+| Setting | Default | What it is and where to get it |
+|---|---|---|
+| `RELAY_ADMIN_TOKEN` | empty | Make one with `openssl rand -hex 24`. Opens `GET /api/admin/export` with the header `Authorization: Bearer <token>`. Empty turns the endpoint off. |
 | `RELAY_VISITOR_TICKETS_PER_DAY` | `10` | Tickets a visitor can ask for per UTC day. `0` means no limit. |
 | `RELAY_RATE_LIMIT_PER_MIN` | `20` | Messages, and new chats, per visitor per minute. `0` means no limit. |
 | `RELAY_MAX_CONCURRENT_TURNS` | `24` | Replies written at the same time. At least 1. |
@@ -338,11 +396,8 @@ front of the deploy command builds on the server instead of downloading.
 
 ### 5. First deploy ✅
 
-```bash
-scripts/deploy-server.sh
-```
-
-It updates the checkout to the newest `main`, downloads the images CI built for that commit, and waits until everything is
+Quick step 8 runs `scripts/deploy-server.sh`. It updates the checkout to the newest `main`, downloads the images CI built for
+that commit, and waits until everything is
 healthy. If the download fails, it builds the images on the server, which takes longer and needs internet access. The local
 build was not part of the rehearsal, but CI does it on a clean machine for every change.
 
