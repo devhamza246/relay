@@ -358,6 +358,7 @@ Relay works with the defaults. Change these in `.env`, then run the command for 
 | `RELAY_MAX_CONCURRENT_TURNS` | `24` | Replies written at the same time. At least 1. |
 | `RELAY_RETENTION_HOURS` | `24` | Conversations are deleted this long after the last message. `0` keeps them forever. |
 | `RELAY_API_PORT`, `RELAY_UI_PORT` | `8816`, `8817` | Ports on the server itself (127.0.0.1 only). |
+| `POSTGRES_DATA_DIR` | Docker volume | Full path of the folder for the database files, for a faster disk. Stop the app and copy the files there first, otherwise it starts with an empty database |
 
 Two more are not for `.env`. `RELAY_IMAGE_TAG` is written to `.image.env` by the deploy script. `RELAY_IMAGE_MODE=build` in
 front of the deploy command builds on the server instead of downloading.
